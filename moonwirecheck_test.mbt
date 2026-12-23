@@ -1,0 +1,171 @@
+///|
+fn kinds(report : @moonwirecheck.Report) -> String {
+  let mut out = ""
+  for v in report.violations {
+    if out.length() > 0 {
+      out = out + ","
+    }
+    out = out + v.kind + "@" + v.frame.to_string()
+  }
+  out
+}
+
+///|
+fn run(log : String, rules : String) -> @moonwirecheck.Report {
+  let (report, _, _) = @moonwirecheck.analyze_jsonl(
+    log,
+    rules,
+    @moonwirecheck.default_config(),
+  )
+  report
+}
+
+///|
+test "clean session has no violations" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"jsonrpc":"2.0","id":1,"method":"auth"}}
+    #|{"ts":50,"dir":"in","payload":{"jsonrpc":"2.0","id":1,"result":{"ok":true}}}
+    #|{"ts":100,"dir":"out","payload":{"jsonrpc":"2.0","method":"ping"}}
+  debug_inspect(kinds(run(log, "")), content="\"\"")
+}
+
+///|
+test "orphan request pinned to its frame" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"ts":50,"dir":"in","payload":{"id":1,"result":true}}
+    #|{"ts":100,"dir":"out","payload":{"id":2,"method":"trade.place"}}
+  debug_inspect(kinds(run(log, "")), content="\"orphan_request@3\"")
+}
+
+///|
+test "duplicate response and response without request" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"ts":50,"dir":"in","payload":{"id":1,"result":true}}
+    #|{"ts":60,"dir":"in","payload":{"id":1,"result":true}}
+    #|{"ts":70,"dir":"in","payload":{"id":9,"result":true}}
+  debug_inspect(
+    kinds(run(log, "")),
+    content="\"duplicate_response@3,response_without_request@4\"",
+  )
+}
+
+///|
+test "duplicate in-flight request id" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"a"}}
+    #|{"ts":10,"dir":"out","payload":{"id":1,"method":"b"}}
+    #|{"ts":20,"dir":"in","payload":{"id":1,"result":true}}
+  debug_inspect(kinds(run(log, "")), content="\"duplicate_request_id@2\"")
+}
+
+///|
+test "timeout and slowest top N" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"slow"}}
+    #|{"ts":10,"dir":"out","payload":{"id":2,"method":"fast"}}
+    #|{"ts":110,"dir":"in","payload":{"id":2,"result":true}}
+    #|{"ts":9000,"dir":"in","payload":{"id":1,"result":true}}
+  let report = run(log, "")
+  debug_inspect(kinds(report), content="\"timeout@4\"")
+  debug_inspect(report.slow[0].method_name, content="\"slow\"")
+  debug_inspect(report.slow[0].latency_ms, content="9000")
+}
+
+///|
+test "heartbeat gap" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"method":"ping"}}
+    #|{"ts":10000,"dir":"out","payload":{"method":"ping"}}
+    #|{"ts":60000,"dir":"out","payload":{"method":"ping"}}
+  debug_inspect(kinds(run(log, "")), content="\"heartbeat_gap@3\"")
+}
+
+///|
+test "require auth before business frames" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"trade.place"}}
+    #|{"ts":10,"dir":"in","payload":{"id":1,"error":{"code":-32000}}}
+    #|{"ts":20,"dir":"out","payload":{"id":2,"method":"auth"}}
+    #|{"ts":30,"dir":"in","payload":{"id":2,"result":true}}
+    #|{"ts":40,"dir":"out","payload":{"id":3,"method":"trade.place"}}
+    #|{"ts":50,"dir":"in","payload":{"id":3,"result":true}}
+  debug_inspect(
+    kinds(run(log, "require auth before * dir=out")),
+    content="\"require_before@1\"",
+  )
+}
+
+///|
+test "state machine illegal transition" {
+  let rules =
+    #|initial connected
+    #|on auth from connected to authed
+    #|on subscribe from authed to streaming
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"subscribe"}}
+    #|{"ts":10,"dir":"in","payload":{"id":1,"error":{}}}
+  debug_inspect(kinds(run(log, rules)), content="\"illegal_transition@1\"")
+}
+
+///|
+test "seq gap duplicate regression and reset" {
+  let rules = "seq params.seq monotonic dir=in reset_on reconnect"
+  let log =
+    #|{"ts":0,"dir":"in","payload":{"method":"tick","params":{"seq":1}}}
+    #|{"ts":10,"dir":"in","payload":{"method":"tick","params":{"seq":2}}}
+    #|{"ts":20,"dir":"in","payload":{"method":"tick","params":{"seq":5}}}
+    #|{"ts":30,"dir":"in","payload":{"method":"tick","params":{"seq":5}}}
+    #|{"ts":40,"dir":"in","payload":{"method":"tick","params":{"seq":3}}}
+    #|{"ts":50,"dir":"out","payload":{"method":"reconnect"}}
+    #|{"ts":60,"dir":"in","payload":{"method":"tick","params":{"seq":1}}}
+  debug_inspect(
+    kinds(run(log, rules)),
+    content="\"seq_gap@3,seq_duplicate@4,seq_regression@5\"",
+  )
+}
+
+///|
+test "batch frames and string payloads and aliases" {
+  let log =
+    #|{"timestamp":0,"direction":"send","data":"{\"id\":1,\"method\":\"auth\"}"}
+    #|{"timestamp":10,"direction":"recv","data":[{"id":1,"result":true},{"method":"notice"}]}
+  let report = run(log, "")
+  debug_inspect(kinds(report), content="\"\"")
+  debug_inspect(report.notifications, content="1")
+}
+
+///|
+test "invalid frame and timestamp regression and parse issue" {
+  let log =
+    #|{"ts":100,"dir":"out","payload":{"hello":"world"}}
+    #|not json
+    #|{"ts":50,"dir":"out","payload":{"method":"ping"}}
+  let (report, issues, _) = @moonwirecheck.analyze_jsonl(
+    log,
+    "",
+    @moonwirecheck.default_config(),
+  )
+  debug_inspect(
+    kinds(report),
+    content="\"invalid_frame@1,timestamp_regression@2\"",
+  )
+  debug_inspect(issues.length(), content="1")
+}
+
+///|
+test "rule parse errors reported" {
+  let (_, errors) = @moonwirecheck.parse_rules("frobnicate x\nrequire auth")
+  debug_inspect(errors.length(), content="2")
+}
+
+///|
+test "report json and text render" {
+  let log = "{\"ts\":0,\"dir\":\"out\",\"payload\":{\"id\":1,\"method\":\"a\"}}"
+  let report = run(log, "")
+  let json = @moonwirecheck.report_to_json(report)
+  debug_inspect(json.contains("orphan_request"), content="true")
+  let text = @moonwirecheck.report_to_text(report)
+  debug_inspect(text.contains("[frame 1"), content="true")
+}
