@@ -1,5 +1,5 @@
 import {
-  "1shuishui/moonwirecheck" @lib,
+  "1shuishui/wirelint" @lib,
 }
 
 pkgtype(kind: "executable")

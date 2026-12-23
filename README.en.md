@@ -1,10 +1,10 @@
-# MoonWireCheck
+# WireLint
 
 Offline WebSocket / JSON-RPC message-stream violation checker. Feed it an exported message log (JSONL) and it reports protocol violations pinned to exact frame numbers along the timeline. Pure MoonBit, zero third-party dependencies, runs on wasm/js/native: drag a log into a web page for offline diagnosis, or gate CI with the same code.
 
 ## Problem
 
-The hard bugs in long-connection integration are stream-level, not frame-level: requests that never get a response, duplicate response ids, business frames sent before auth, sequence jumps after reconnect, heartbeat gaps that get the client kicked. Eyeballing logs frame by frame is slow and misses things. MoonWireCheck validates the whole session as a protocol state machine and lists every violation with its frame number.
+The hard bugs in long-connection integration are stream-level, not frame-level: requests that never get a response, duplicate response ids, business frames sent before auth, sequence jumps after reconnect, heartbeat gaps that get the client kicked. Eyeballing logs frame by frame is slow and misses things. WireLint validates the whole session as a protocol state machine and lists every violation with its frame number.
 
 ## Input
 
@@ -45,20 +45,20 @@ seq params.seq monotonic dir=in reset_on reconnect
 ## Usage
 
 ```moonbit
-let (report, issues, rule_errors) = @moonwirecheck.analyze_jsonl(
+let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
   log_text,
   rules_text,
-  @moonwirecheck.default_config(),
+  @wirelint.default_config(),
 )
-println(@moonwirecheck.report_to_text(report))
-let json = @moonwirecheck.report_to_json(report)
+println(@wirelint.report_to_text(report))
+let json = @wirelint.report_to_json(report)
 ```
 
 Demo: `moon run cmd/main`. Scenarios: `moon run examples/scenarios` (CI gate, custom thresholds, JSON report).
 
 ## Relation to neighboring packages
 
-JSON-RPC runtimes (e.g. moonjrpc) handle sending/receiving; MoonWireCheck does no transport and instead audits recorded streams. Agent tracing packages (e.g. moon-trace) record agent execution; this project validates WebSocket/JSON-RPC protocol sessions offline with state-machine rules.
+JSON-RPC runtimes (e.g. moonjrpc) handle sending/receiving; WireLint does no transport and instead audits recorded streams. Agent tracing packages (e.g. moon-trace) record agent execution; this project validates WebSocket/JSON-RPC protocol sessions offline with state-machine rules.
 
 ## Development
 

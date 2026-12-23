@@ -4,7 +4,7 @@
 
 ///|
 pub fn report_to_text(report : Report) -> String {
-  let mut out = "MoonWireCheck report\n"
+  let mut out = "WireLint report\n"
   out = out +
     "frames=" +
     report.frames.to_string() +

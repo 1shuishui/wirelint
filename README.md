@@ -1,10 +1,10 @@
-# MoonWireCheck
+# WireLint
 
 WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消息日志（JSONL），离线诊断协议违约，报告按时间轴定位到具体帧号。纯 MoonBit、零第三方依赖，可跑在 wasm/js/native：WASM 版可把日志拖进网页离线诊断，同一套代码也能进 CI 做门禁。
 
 ## 解决什么问题
 
-长连接联调时最难查的不是单帧格式，而是**流级违约**：请求发了没响应、响应 ID 重复、未鉴权先发业务帧、断线重连后序列号跳跃、心跳断档导致被服务端踢下线。人工翻日志逐帧对 ID 既慢又漏。MoonWireCheck 把整段会话当作协议状态机来校验，一次给出全部违约及帧号。
+长连接联调时最难查的不是单帧格式，而是**流级违约**：请求发了没响应、响应 ID 重复、未鉴权先发业务帧、断线重连后序列号跳跃、心跳断档导致被服务端踢下线。人工翻日志逐帧对 ID 既慢又漏。WireLint 把整段会话当作协议状态机来校验，一次给出全部违约及帧号。
 
 ## 输入格式
 
@@ -46,13 +46,13 @@ seq params.seq monotonic dir=in reset_on reconnect
 ## 用法
 
 ```moonbit
-let (report, issues, rule_errors) = @moonwirecheck.analyze_jsonl(
+let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
   log_text,
   rules_text,
-  @moonwirecheck.default_config(),
+  @wirelint.default_config(),
 )
-println(@moonwirecheck.report_to_text(report)) // 人读报告
-let json = @moonwirecheck.report_to_json(report) // 工具/Web UI
+println(@wirelint.report_to_text(report)) // 人读报告
+let json = @wirelint.report_to_json(report) // 工具/Web UI
 ```
 
 演示：`moon run cmd/main`（内嵌样例会话）；场景示例：`moon run examples/scenarios`（CI 门禁、自定义阈值、JSON 报告）。
@@ -70,7 +70,7 @@ let json = @moonwirecheck.report_to_json(report) // 工具/Web UI
 
 ## 与生态相邻包的区别
 
-- JSON-RPC 运行时类包（如 moonjrpc）解决「怎么收发」，MoonWireCheck 解决「录下来的流有没有违约」，不做传输。
+- JSON-RPC 运行时类包（如 moonjrpc）解决「怎么收发」，WireLint 解决「录下来的流有没有违约」，不做传输。
 - Agent 追踪类包（如 moon-trace）记录 Agent 执行轨迹；本项目面向 WebSocket/JSON-RPC 协议会话的离线校验与状态机规则。
 
 ## 开发

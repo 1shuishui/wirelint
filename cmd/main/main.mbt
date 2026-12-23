@@ -1,5 +1,5 @@
 ///|
-/// MoonWireCheck demo CLI: analyzes an embedded sample session
+/// WireLint demo CLI: analyzes an embedded sample session
 /// (same content as samples/session.jsonl + samples/rules.txt)
 /// and prints the frame-precise violation report. Hosts feed
 /// real logs through @lib.analyze_jsonl; the library is pure

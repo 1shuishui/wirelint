@@ -1,5 +1,5 @@
 ///|
-/// MoonWireCheck: WebSocket / JSON-RPC message-stream violation
+/// WireLint: WebSocket / JSON-RPC message-stream violation
 /// checker. Pure MoonBit, zero third-party dependencies, runs on
 /// wasm/js/native so the same analyzer can run offline in a web
 /// page (drag a JSONL log in) or in CI.

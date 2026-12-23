@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "1shuishui/moonwirecheck/cmd/main"
+package "1shuishui/wirelint/cmd/main"
 
 // Values
 
