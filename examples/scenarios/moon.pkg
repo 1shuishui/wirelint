@@ -1,0 +1,5 @@
+import {
+  "1shuishui/moonwirecheck" @lib,
+}
+
+pkgtype(kind: "executable")
