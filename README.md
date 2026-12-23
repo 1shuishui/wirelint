@@ -1,0 +1,84 @@
+# MoonWireCheck
+
+WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消息日志（JSONL），离线诊断协议违约，报告按时间轴定位到具体帧号。纯 MoonBit、零第三方依赖，可跑在 wasm/js/native：WASM 版可把日志拖进网页离线诊断，同一套代码也能进 CI 做门禁。
+
+## 解决什么问题
+
+长连接联调时最难查的不是单帧格式，而是**流级违约**：请求发了没响应、响应 ID 重复、未鉴权先发业务帧、断线重连后序列号跳跃、心跳断档导致被服务端踢下线。人工翻日志逐帧对 ID 既慢又漏。MoonWireCheck 把整段会话当作协议状态机来校验，一次给出全部违约及帧号。
+
+## 输入格式
+
+每行一个 JSON 对象（JSONL）：
+
+```json
+{"ts": 1735689600123, "dir": "out", "payload": {"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {}}}
+```
+
+字段别名：`ts`/`timestamp`/`time`，`dir`/`direction`（`in`/`out`、`send`/`recv`、`client`/`server`），`payload`/`data`/`message`（可以是对象，也可以是装着帧体的 JSON 字符串）。没有 payload 字段时整行即帧体。坏行不会中断分析，会作为 parse issue 单独报告。样例见 `samples/session.jsonl`。
+
+## 检查项
+
+- **孤儿请求** `orphan_request`：发了 id 没等到响应（定位到请求帧）
+- **重复响应** `duplicate_response`、**无请求响应** `response_without_request`
+- **在途 ID 复用** `duplicate_request_id`
+- **超时** `timeout`（可配阈值）+ **最慢调用 Top N**（id/方法/帧号/耗时）
+- **心跳断档** `heartbeat_gap`（心跳方法与间隔可配）
+- **非法帧** `invalid_frame`、**时间戳倒退** `timestamp_regression`
+- 批量帧（JSON-RPC batch 数组）自动展开；数字 id 与字符串 id 严格区分（`1` ≠ `"1"`）；双向请求按方向配对
+
+## 状态机规则 DSL
+
+```
+initial connected
+require auth before * dir=out
+on auth dir=out from connected to authed
+on subscribe dir=out from authed to streaming
+forbid trade.place in connected
+seq params.seq monotonic dir=in reset_on reconnect
+```
+
+- `require A before B`：B（或任意方法 `*`）不得在 A 出现之前发送（未鉴权先发业务帧）
+- `on M from S to T`：状态转移；M 有转移规则但当前状态不匹配即 `illegal_transition`
+- `forbid M in S`：状态 S 下禁止 M
+- `seq 路径 monotonic`：载荷中数值字段须逐帧 +1，跳号/重复/倒退分别报告；`reset_on M` 在重连类方法出现时重置基线
+- `dir=in|out` 限定方向，省略为双向
+
+## 用法
+
+```moonbit
+let (report, issues, rule_errors) = @moonwirecheck.analyze_jsonl(
+  log_text,
+  rules_text,
+  @moonwirecheck.default_config(),
+)
+println(@moonwirecheck.report_to_text(report)) // 人读报告
+let json = @moonwirecheck.report_to_json(report) // 工具/Web UI
+```
+
+演示：`moon run cmd/main`（内嵌样例会话）；场景示例：`moon run examples/scenarios`（CI 门禁、自定义阈值、JSON 报告）。
+
+样例会话的报告节选：
+
+```
+[frame 1 @ 0 ms] require_before: method "trade.place" sent before required "auth"
+[frame 9 @ 500 ms] seq_gap: params.seq jumped 102 -> 105 (missing 2)
+[frame 12 @ 9000 ms] timeout: request id 4 (order.query, frame 11) took 8300 ms > 5000 ms
+[frame 13 @ 9100 ms] duplicate_response: duplicate response for id 4
+[frame 14 @ 9200 ms] orphan_request: request id 5 (order.cancel, out) never got a response
+[frame 15 @ 60000 ms] heartbeat_gap: heartbeat "ping" (out) gap 59400 ms since frame 10 > 30000 ms
+```
+
+## 与生态相邻包的区别
+
+- JSON-RPC 运行时类包（如 moonjrpc）解决「怎么收发」，MoonWireCheck 解决「录下来的流有没有违约」，不做传输。
+- Agent 追踪类包（如 moon-trace）记录 Agent 执行轨迹；本项目面向 WebSocket/JSON-RPC 协议会话的离线校验与状态机规则。
+
+## 开发
+
+```bash
+moon check
+moon test
+moon run cmd/main
+```
+
+MIT License。零第三方依赖。
