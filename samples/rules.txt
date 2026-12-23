@@ -1,0 +1,6 @@
+# sample session rules
+initial connected
+require auth before * dir=out
+on auth dir=out from connected to authed
+on subscribe dir=out from authed to streaming
+seq params.seq monotonic dir=in reset_on reconnect
