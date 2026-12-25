@@ -1,5 +1,6 @@
 import {
   "1shuishui/wirelint" @lib,
+  "moonbitlang/core/env",
 }
 
 pkgtype(kind: "executable")

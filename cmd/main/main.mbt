@@ -36,6 +36,9 @@ fn main {
     @lib.default_config(),
   )
   println(@lib.report_to_text(report))
+  println(@lib.report_to_markdown(report))
   println("parse issues: " + issues.length().to_string())
   println("rule errors: " + rule_errors.length().to_string())
+  // CI gate: non-zero exit when the session has violations
+  @env.exit(@lib.exit_code(report))
 }

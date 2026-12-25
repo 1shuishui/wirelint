@@ -32,6 +32,8 @@ pub fn report_to_text(report : Report) -> String {
       " @ " +
       v.ts_ms.to_string() +
       " ms] " +
+      severity_of(v.kind) +
+      " " +
       v.kind +
       ": " +
       v.detail +
