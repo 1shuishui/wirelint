@@ -50,11 +50,13 @@ let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
   rules_text,
   @wirelint.default_config(),
 )
-println(@wirelint.report_to_text(report))
-let json = @wirelint.report_to_json(report)
+println(@wirelint.report_to_text(report)) // error/warning graded
+println(@wirelint.report_to_markdown(report)) // Markdown incident summary
+let json = @wirelint.report_to_json(report) // includes severity
+@env.exit(@wirelint.exit_code(report)) // CI gate: 1 on violations, else 0
 ```
 
-Demo: `moon run cmd/main`. Scenarios: `moon run examples/scenarios` (CI gate, custom thresholds, JSON report).
+Demo: `moon run cmd/main` (non-zero exit when violations exist). Scenarios: `moon run examples/scenarios` (CI gate, custom thresholds, JSON report).
 
 ## Relation to neighboring packages
 

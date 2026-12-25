@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Error/warning severity grading with per-report aggregation
+  (text, JSON, and Markdown reports).
+- Markdown incident summary report (`report_to_markdown`).
+- CI gate exit code: `exit_code(report)` and demo CLI exits
+  non-zero when violations exist.
+- QuickCheck-style property tests over random message streams.
+
 ## 0.1.0
 
 - JSONL message-log parsing with field aliases, string payloads,

@@ -51,11 +51,14 @@ let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
   rules_text,
   @wirelint.default_config(),
 )
-println(@wirelint.report_to_text(report)) // 人读报告
-let json = @wirelint.report_to_json(report) // 工具/Web UI
+println(@wirelint.report_to_text(report)) // 人读报告（error/warning 分级汇总）
+println(@wirelint.report_to_markdown(report)) // Markdown 事故摘要
+let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 字段）
+// CI 门禁：有违规退出码 1、无违规 0
+@env.exit(@wirelint.exit_code(report))
 ```
 
-演示：`moon run cmd/main`（内嵌样例会话）；场景示例：`moon run examples/scenarios`（CI 门禁、自定义阈值、JSON 报告）。
+演示：`moon run cmd/main`（内嵌样例会话，有违规时退出码非零）；场景示例：`moon run examples/scenarios`（CI 门禁、自定义阈值、JSON 报告）。
 
 样例会话的报告节选：
 
