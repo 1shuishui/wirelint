@@ -206,3 +206,101 @@ test "severity grading and markdown summary" {
     content="true",
   )
 }
+
+///|
+/// Deterministic LCG for property tests (no external deps).
+fn lcg_next(state : Int32) -> Int32 {
+  (state * 1103515245 + 12345) & 0x7fffffff
+}
+
+///|
+test "property: random streams keep report invariants" {
+  let mut state = 42
+  for trial = 0; trial < 200; trial = trial + 1 {
+    state = lcg_next(state)
+    let n = state % 30
+    let mut log = ""
+    let mut ts = 0
+    for i = 0; i < n; i = i + 1 {
+      state = lcg_next(state)
+      ts = ts + state % 2000
+      let id = state % 5 + 1
+      let dir = if state % 3 == 0 { "in" } else { "out" }
+      let payload = if state % 4 == 0 {
+        "{\"id\":" + id.to_string() + ",\"result\":true}"
+      } else if state % 4 == 1 {
+        "{\"method\":\"ping\"}"
+      } else {
+        "{\"id\":" + id.to_string() + ",\"method\":\"m" + id.to_string() + "\"}"
+      }
+      log = log +
+        "{\"ts\":" +
+        ts.to_string() +
+        ",\"dir\":\"" +
+        dir +
+        "\",\"payload\":" +
+        payload +
+        "}\n"
+    }
+    let (report, _, _) = @wirelint.analyze_jsonl(
+      log,
+      "",
+      @wirelint.default_config(),
+    )
+    // frame numbers legal and sorted along the timeline
+    let mut prev_frame = 0
+    for v in report.violations {
+      debug_inspect(v.frame >= 1 && v.frame <= report.frames, content="true")
+      debug_inspect(v.frame >= prev_frame, content="true")
+      prev_frame = v.frame
+    }
+    // severity aggregation is exhaustive
+    let (errors, warnings) = @wirelint.severity_counts(report)
+    debug_inspect(
+      errors + warnings == report.violations.length(),
+      content="true",
+    )
+    // exit code agrees with violation presence
+    debug_inspect(
+      @wirelint.exit_code(report) ==
+      (if report.violations.length() > 0 { 1 } else { 0 }),
+      content="true",
+    )
+    // markdown renders for every random report
+    debug_inspect(
+      @wirelint.report_to_markdown(report).contains("WireLint"),
+      content="true",
+    )
+  }
+}
+
+///|
+test "property: fully answered streams have no orphans" {
+  let mut state = 7
+  for trial = 0; trial < 100; trial = trial + 1 {
+    state = lcg_next(state)
+    let n = state % 20 + 1
+    let mut log = ""
+    for i = 1; i <= n; i = i + 1 {
+      let ts = i * 100
+      log = log +
+        "{\"ts\":" +
+        ts.to_string() +
+        ",\"dir\":\"out\",\"payload\":{\"id\":" +
+        i.to_string() +
+        ",\"method\":\"m\"}}\n" +
+        "{\"ts\":" +
+        (ts + 10).to_string() +
+        ",\"dir\":\"in\",\"payload\":{\"id\":" +
+        i.to_string() +
+        ",\"result\":true}}\n"
+    }
+    let (report, _, _) = @wirelint.analyze_jsonl(
+      log,
+      "",
+      @wirelint.default_config(),
+    )
+    debug_inspect(report.violations.length(), content="0")
+    debug_inspect(@wirelint.exit_code(report), content="0")
+  }
+}
