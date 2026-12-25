@@ -169,3 +169,40 @@ test "report json and text render" {
   let text = @wirelint.report_to_text(report)
   debug_inspect(text.contains("[frame 1"), content="true")
 }
+
+///|
+test "severity grading and markdown summary" {
+  debug_inspect(@wirelint.severity_of("orphan_request"), content="\"error\"")
+  debug_inspect(@wirelint.severity_of("timeout"), content="\"warning\"")
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"ts":9000,"dir":"in","payload":{"id":1,"result":true}}
+    #|{"ts":9100,"dir":"out","payload":{"id":2,"method":"query"}}
+  let (report, _, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+  )
+  let (errors, warnings) = @wirelint.severity_counts(report)
+  debug_inspect(errors, content="1")
+  debug_inspect(warnings, content="1")
+  debug_inspect(@wirelint.exit_code(report), content="1")
+  let md = @wirelint.report_to_markdown(report)
+  debug_inspect(md.contains("# WireLint incident summary"), content="true")
+  debug_inspect(md.contains("1 errors, 1 warnings"), content="true")
+  debug_inspect(md.contains("| error | 3 |"), content="true")
+  debug_inspect(md.contains("orphan_request"), content="true")
+  let clean_log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"ts":10,"dir":"in","payload":{"id":1,"result":true}}
+  let (clean, _, _) = @wirelint.analyze_jsonl(
+    clean_log,
+    "",
+    @wirelint.default_config(),
+  )
+  debug_inspect(@wirelint.exit_code(clean), content="0")
+  debug_inspect(
+    @wirelint.report_to_markdown(clean).contains("No violations"),
+    content="true",
+  )
+}

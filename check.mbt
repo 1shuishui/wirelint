@@ -293,3 +293,44 @@ pub fn analyze_jsonl(
   let (ruleset, rule_errors) = parse_rules(rules_text)
   (analyze(frames, config, ruleset), issues, rule_errors)
 }
+
+///|
+/// Severity of a violation kind: protocol-breaking kinds are
+/// "error", quality/timing kinds are "warning".
+pub fn severity_of(kind : String) -> String {
+  match kind {
+    "timeout"
+    | "heartbeat_gap"
+    | "timestamp_regression"
+    | "seq_gap"
+    | "seq_duplicate"
+    | "seq_regression" => "warning"
+    _ => "error"
+  }
+}
+
+///|
+/// (errors, warnings) counts for a report.
+pub fn severity_counts(report : Report) -> (Int32, Int32) {
+  let mut errors = 0
+  let mut warnings = 0
+  for v in report.violations {
+    if severity_of(v.kind) == "error" {
+      errors = errors + 1
+    } else {
+      warnings = warnings + 1
+    }
+  }
+  (errors, warnings)
+}
+
+///|
+/// Process exit code for CI gates: 0 when clean, 1 when any
+/// violation exists.
+pub fn exit_code(report : Report) -> Int32 {
+  if report.violations.length() > 0 {
+    1
+  } else {
+    0
+  }
+}

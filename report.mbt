@@ -4,6 +4,7 @@
 
 ///|
 pub fn report_to_text(report : Report) -> String {
+  let (errors, warnings) = severity_counts(report)
   let mut out = "WireLint report\n"
   out = out +
     "frames=" +
@@ -16,6 +17,10 @@ pub fn report_to_text(report : Report) -> String {
     report.notifications.to_string() +
     " violations=" +
     report.violations.length().to_string() +
+    " errors=" +
+    errors.to_string() +
+    " warnings=" +
+    warnings.to_string() +
     "\n"
   if report.violations.length() == 0 {
     out = out + "no violations\n"
@@ -57,6 +62,7 @@ pub fn report_to_json(report : Report) -> String {
     violations.push(
       doc([
         ("kind", Str(v.kind)),
+        ("severity", Str(severity_of(v.kind))),
         ("frame", Int(v.frame)),
         ("ts_ms", Double(v.ts_ms)),
         ("detail", Str(v.detail)),
@@ -74,12 +80,79 @@ pub fn report_to_json(report : Report) -> String {
       ]),
     )
   }
+  let (errors, warnings) = severity_counts(report)
   doc([
     ("frames", Int(report.frames)),
+    ("errors", Int(errors)),
+    ("warnings", Int(warnings)),
     ("requests", Int(report.requests)),
     ("responses", Int(report.responses)),
     ("notifications", Int(report.notifications)),
     ("violations", Arr(violations)),
     ("slow", Arr(slow)),
   ]).to_json()
+}
+
+///|
+/// Markdown incident summary: headline counts by severity, a
+/// violations table pinned to frames, and slowest calls.
+pub fn report_to_markdown(report : Report) -> String {
+  let (errors, warnings) = severity_counts(report)
+  let mut out = "# WireLint incident summary\n\n"
+  out = out +
+    "- Frames: " +
+    report.frames.to_string() +
+    " (requests " +
+    report.requests.to_string() +
+    ", responses " +
+    report.responses.to_string() +
+    ", notifications " +
+    report.notifications.to_string() +
+    ")\n"
+  out = out +
+    "- Violations: " +
+    report.violations.length().to_string() +
+    " (" +
+    errors.to_string() +
+    " errors, " +
+    warnings.to_string() +
+    " warnings)\n\n"
+  if report.violations.length() == 0 {
+    out = out + "No violations. Session is clean.\n"
+  } else {
+    out = out + "| Severity | Frame | Time (ms) | Kind | Detail |\n"
+    out = out + "| --- | ---: | ---: | --- | --- |\n"
+    for v in report.violations {
+      out = out +
+        "| " +
+        severity_of(v.kind) +
+        " | " +
+        v.frame.to_string() +
+        " | " +
+        v.ts_ms.to_string() +
+        " | " +
+        v.kind +
+        " | " +
+        v.detail +
+        " |\n"
+    }
+  }
+  if report.slow.length() > 0 {
+    out = out + "\n## Slowest calls\n\n"
+    out = out + "| ID | Method | Frame | Latency (ms) |\n"
+    out = out + "| --- | --- | ---: | ---: |\n"
+    for c in report.slow {
+      out = out +
+        "| " +
+        c.id +
+        " | " +
+        c.method_name +
+        " | " +
+        c.frame.to_string() +
+        " | " +
+        c.latency_ms.to_string() +
+        " |\n"
+    }
+  }
+  out
 }
