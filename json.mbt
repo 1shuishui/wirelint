@@ -2,67 +2,93 @@
 /// JSON encoding/decoding for Value.
 
 ///|
-/// Encode a value as compact JSON.
-pub fn Value::to_json(self : Value) -> String {
-  match self {
-    Null => "null"
-    Bool(b) => if b { "true" } else { "false" }
-    Int(i) => i.to_string()
-    Double(d) => d.to_string()
-    Str(s) => "\"" + escape_json_string(s) + "\""
+fn write_json_to(v : Value, buf : StringBuilder) -> Unit {
+  match v {
+    Null => buf.write_string("null")
+    Bool(b) => buf.write_string(if b { "true" } else { "false" })
+    Int(i) => buf.write_string(i.to_string())
+    Double(d) => buf.write_string(d.to_string())
+    Str(s) => {
+      buf.write_char('"')
+      write_escaped_json_string(s, buf)
+      buf.write_char('"')
+    }
     Arr(items) => {
-      let mut out = "["
+      buf.write_char('[')
       for i = 0; i < items.length(); i = i + 1 {
         if i > 0 {
-          out = out + ","
+          buf.write_char(',')
         }
-        out = out + items[i].to_json()
+        write_json_to(items[i], buf)
       }
-      out + "]"
+      buf.write_char(']')
     }
     Doc(fields) => {
-      let mut out = "{"
+      buf.write_char('{')
       for i = 0; i < fields.length(); i = i + 1 {
         if i > 0 {
-          out = out + ","
+          buf.write_char(',')
         }
-        out = out +
-          "\"" +
-          escape_json_string(fields[i].0) +
-          "\":" +
-          fields[i].1.to_json()
+        buf.write_char('"')
+        write_escaped_json_string(fields[i].0, buf)
+        buf.write_string("\":")
+        write_json_to(fields[i].1, buf)
       }
-      out + "}"
+      buf.write_char('}')
     }
   }
 }
 
 ///|
-fn escape_json_string(s : String) -> String {
-  let mut out = ""
-  for c in s.to_array() {
+/// Encode a value as compact JSON.
+pub fn Value::to_json(self : Value) -> String {
+  let buf = StringBuilder()
+  write_json_to(self, buf)
+  buf.to_string()
+}
+
+///|
+fn hex_digit_char(n : Int32) -> Char {
+  if n < 10 {
+    Int32::unsafe_to_char('0'.to_int() + n)
+  } else {
+    Int32::unsafe_to_char('a'.to_int() + (n - 10))
+  }
+}
+
+///|
+fn write_escaped_json_string(s : String, buf : StringBuilder) -> Unit {
+  for c in s {
+    let code = c.to_int()
     if c == '"' {
-      out = out + "\\\""
+      buf.write_string("\\\"")
     } else if c == '\\' {
-      out = out + "\\\\"
+      buf.write_string("\\\\")
     } else if c == '\n' {
-      out = out + "\\n"
+      buf.write_string("\\n")
     } else if c == '\r' {
-      out = out + "\\r"
+      buf.write_string("\\r")
     } else if c == '\t' {
-      out = out + "\\t"
+      buf.write_string("\\t")
+    } else if code == 0x08 {
+      buf.write_string("\\b")
+    } else if code == 0x0C {
+      buf.write_string("\\f")
+    } else if code >= 0 && code < 0x20 {
+      buf.write_string("\\u00")
+      buf.write_char(hex_digit_char((code >> 4) & 0xF))
+      buf.write_char(hex_digit_char(code & 0xF))
     } else {
-      out = out + c.to_string()
+      buf.write_char(c)
     }
   }
-  out
 }
 
 ///|
-/// Parse JSON text into a Value. Numbers without '.'/'e' become Int,
-/// others Double. Returns None on malformed input.
+/// Parse JSON text into a Value. Integers within Int32 range become Int,
+/// larger integers and floats become Double. Returns None on malformed input.
 pub fn parse_json(text : String) -> Value? {
-  let parser = { chars: text.to_array(), pos: 0, }
+  let parser = { chars: text.to_array(), pos: 0, depth: 0, }
   let value = parse_value(parser)
   skip_ws(parser)
   match value {
@@ -75,7 +101,11 @@ pub fn parse_json(text : String) -> Value? {
 priv struct JsonParser {
   chars : Array[Char]
   mut pos : Int32
+  mut depth : Int32
 }
+
+///|
+const MAX_JSON_DEPTH : Int32 = 256
 
 ///|
 fn skip_ws(p : JsonParser) -> Unit {
@@ -113,7 +143,12 @@ fn parse_value(p : JsonParser) -> Value? {
     Some('t') => parse_literal(p, "true", Bool(true))
     Some('f') => parse_literal(p, "false", Bool(false))
     Some('n') => parse_literal(p, "null", Null)
-    Some(_) => parse_number(p)
+    Some(c) =>
+      if c == '-' || (c >= '0' && c <= '9') {
+        parse_number(p)
+      } else {
+        None
+      }
     None => None
   }
 }
@@ -121,267 +156,356 @@ fn parse_value(p : JsonParser) -> Value? {
 ///|
 fn parse_literal(p : JsonParser, word : String, value : Value) -> Value? {
   let letters = word.to_array()
-  let mut ok = true
+  if p.pos + letters.length() > p.chars.length() {
+    return None
+  }
   for i = 0; i < letters.length(); i = i + 1 {
-    if p.pos + i >= p.chars.length() || p.chars[p.pos + i] != letters[i] {
-      ok = false
+    if p.chars[p.pos + i] != letters[i] {
+      return None
     }
   }
-  if ok {
-    p.pos = p.pos + letters.length()
-    Some(value)
+  p.pos = p.pos + letters.length()
+  Some(value)
+}
+
+///|
+fn hex_val(c : Char) -> Int32? {
+  if c >= '0' && c <= '9' {
+    Some(c.to_int() - '0'.to_int())
+  } else if c >= 'a' && c <= 'f' {
+    Some(c.to_int() - 'a'.to_int() + 10)
+  } else if c >= 'A' && c <= 'F' {
+    Some(c.to_int() - 'A'.to_int() + 10)
   } else {
     None
   }
+}
+
+///|
+fn parse_hex4(p : JsonParser) -> Int32? {
+  if p.pos + 4 > p.chars.length() {
+    return None
+  }
+  let mut val = 0
+  for i = 0; i < 4; i = i + 1 {
+    match hex_val(p.chars[p.pos + i]) {
+      Some(d) => val = (val << 4) | d
+      None => return None
+    }
+  }
+  p.pos = p.pos + 4
+  Some(val)
 }
 
 ///|
 fn parse_string(p : JsonParser) -> String? {
-  // assumes current char is '"'
+  if peek(p) != Some('"') {
+    return None
+  }
   p.pos = p.pos + 1
-  let mut out = ""
-  let mut closed = false
-  while p.pos < p.chars.length() && !closed {
+  let buf = StringBuilder()
+  while p.pos < p.chars.length() {
     let c = p.chars[p.pos]
     if c == '"' {
-      closed = true
       p.pos = p.pos + 1
-    } else if c == '\\' && p.pos + 1 < p.chars.length() {
-      let e = p.chars[p.pos + 1]
-      if e == 'n' {
-        out = out + "\n"
-      } else if e == 't' {
-        out = out + "\t"
-      } else if e == 'r' {
-        out = out + "\r"
-      } else {
-        out = out + e.to_string()
+      return Some(buf.to_string())
+    } else if c == '\\' {
+      if p.pos + 1 >= p.chars.length() {
+        return None
       }
+      let e = p.chars[p.pos + 1]
       p.pos = p.pos + 2
+      match e {
+        '"' => buf.write_char('"')
+        '\\' => buf.write_char('\\')
+        '/' => buf.write_char('/')
+        'b' => buf.write_char(Int32::unsafe_to_char(0x08))
+        'f' => buf.write_char(Int32::unsafe_to_char(0x0C))
+        'n' => buf.write_char('\n')
+        'r' => buf.write_char('\r')
+        't' => buf.write_char('\t')
+        'u' =>
+          match parse_hex4(p) {
+            Some(code) =>
+              if code >= 0xD800 && code <= 0xDBFF {
+                // High surrogate: must be followed by \uXXXX low surrogate
+                if p.pos + 2 <= p.chars.length() &&
+                  p.chars[p.pos] == '\\' &&
+                  p.chars[p.pos + 1] == 'u' {
+                  p.pos = p.pos + 2
+                  match parse_hex4(p) {
+                    Some(low) =>
+                      if low >= 0xDC00 && low <= 0xDFFF {
+                        let cp = 0x10000 +
+                          ((code - 0xD800) << 10) +
+                          (low - 0xDC00)
+                        buf.write_char(Int32::unsafe_to_char(cp))
+                      } else {
+                        return None
+                      }
+                    None => return None
+                  }
+                } else {
+                  return None
+                }
+              } else if code >= 0xDC00 && code <= 0xDFFF {
+                // Lone low surrogate is invalid JSON
+                return None
+              } else {
+                buf.write_char(Int32::unsafe_to_char(code))
+              }
+            None => return None
+          }
+        _ => return None
+      }
+    } else if c.to_int() < 0x20 {
+      // Unescaped control characters are invalid in JSON strings
+      return None
     } else {
-      out = out + c.to_string()
+      buf.write_char(c)
       p.pos = p.pos + 1
     }
   }
-  if closed {
-    Some(out)
-  } else {
-    None
-  }
+  None
 }
 
 ///|
 fn parse_object(p : JsonParser) -> Value? {
+  if p.depth >= MAX_JSON_DEPTH {
+    return None
+  }
+  p.depth = p.depth + 1
   p.pos = p.pos + 1 // '{'
   let fields : Array[(String, Value)] = []
   skip_ws(p)
   if peek(p) == Some('}') {
     p.pos = p.pos + 1
+    p.depth = p.depth - 1
     return Some(Doc(fields))
   }
-  let mut ok = true
-  let mut done = false
-  while ok && !done {
+  while true {
     skip_ws(p)
     match parse_string(p) {
       Some(key) => {
         skip_ws(p)
         if peek(p) != Some(':') {
-          ok = false
-        } else {
-          p.pos = p.pos + 1
-          match parse_value(p) {
-            Some(v) => fields.push((key, v))
-            None => ok = false
+          p.depth = p.depth - 1
+          return None
+        }
+        p.pos = p.pos + 1
+        match parse_value(p) {
+          Some(v) => fields.push((key, v))
+          None => {
+            p.depth = p.depth - 1
+            return None
           }
         }
       }
-      None => ok = false
+      None => {
+        p.depth = p.depth - 1
+        return None
+      }
     }
-    if ok {
-      skip_ws(p)
-      if peek(p) == Some(',') {
+    skip_ws(p)
+    match peek(p) {
+      Some(',') => p.pos = p.pos + 1
+      Some('}') => {
         p.pos = p.pos + 1
-      } else if peek(p) == Some('}') {
-        p.pos = p.pos + 1
-        done = true
-      } else {
-        ok = false
+        p.depth = p.depth - 1
+        return Some(Doc(fields))
+      }
+      _ => {
+        p.depth = p.depth - 1
+        return None
       }
     }
   }
-  if ok && done {
-    Some(Doc(fields))
-  } else {
-    None
-  }
+  p.depth = p.depth - 1
+  None
 }
 
 ///|
 fn parse_array(p : JsonParser) -> Value? {
+  if p.depth >= MAX_JSON_DEPTH {
+    return None
+  }
+  p.depth = p.depth + 1
   p.pos = p.pos + 1 // '['
   let items : Array[Value] = []
   skip_ws(p)
   if peek(p) == Some(']') {
     p.pos = p.pos + 1
+    p.depth = p.depth - 1
     return Some(Arr(items))
   }
-  let mut ok = true
-  let mut done = false
-  while ok && !done {
+  while true {
     match parse_value(p) {
       Some(v) => items.push(v)
-      None => ok = false
+      None => {
+        p.depth = p.depth - 1
+        return None
+      }
     }
-    if ok {
-      skip_ws(p)
-      if peek(p) == Some(',') {
+    skip_ws(p)
+    match peek(p) {
+      Some(',') => p.pos = p.pos + 1
+      Some(']') => {
         p.pos = p.pos + 1
-      } else if peek(p) == Some(']') {
-        p.pos = p.pos + 1
-        done = true
-      } else {
-        ok = false
+        p.depth = p.depth - 1
+        return Some(Arr(items))
+      }
+      _ => {
+        p.depth = p.depth - 1
+        return None
       }
     }
   }
-  if ok && done {
-    Some(Arr(items))
-  } else {
-    None
-  }
+  p.depth = p.depth - 1
+  None
 }
 
 ///|
+/// RFC 8259 compliant JSON number parser.
+/// Uses Int64/Double accumulation so 13-digit epoch timestamps (e.g.
+/// 1735689600123) and large numbers never overflow Int32.
 fn parse_number(p : JsonParser) -> Value? {
-  let start = p.pos
-  let mut is_double = false
-  while p.pos < p.chars.length() && is_number_char(p.chars[p.pos]) {
-    let c = p.chars[p.pos]
-    if c == '.' || c == 'e' || c == 'E' {
-      is_double = true
-    }
+  let len = p.chars.length()
+  let mut neg = false
+  if p.pos < len && p.chars[p.pos] == '-' {
+    neg = true
     p.pos = p.pos + 1
   }
-  if p.pos == start {
-    None
-  } else {
-    let mut text = ""
-    for i = start; i < p.pos; i = i + 1 {
-      text = text + p.chars[i].to_string()
+  if p.pos >= len {
+    return None
+  }
+  // Integer part: either single '0' or [1-9][0-9]*
+  let mut int_val : Int64 = 0L
+  let mut int_overflow = false
+  let mut dbl_val = 0.0
+  let first = p.chars[p.pos]
+  if first == '0' {
+    p.pos = p.pos + 1
+    // Leading zeros like 01 are forbidden in RFC 8259
+    if p.pos < len && p.chars[p.pos] >= '0' && p.chars[p.pos] <= '9' {
+      return None
     }
-    if is_double || text.length() > 10 {
-      match parse_double_text(text) {
-        Some(d) => Some(Double(d))
-        None => None
-      }
-    } else {
-      match parse_int_text(text) {
-        Some(i) => Some(Int(i))
-        None => None
-      }
-    }
-  }
-}
-
-///|
-fn is_number_char(c : Char) -> Bool {
-  (c >= '0' && c <= '9') ||
-  c == '-' ||
-  c == '+' ||
-  c == '.' ||
-  c == 'e' ||
-  c == 'E'
-}
-
-///|
-fn parse_int_text(text : String) -> Int32? {
-  let chars = text.to_array()
-  let mut i = 0
-  let mut sign = 1
-  if chars.length() > 0 && chars[0] == '-' {
-    sign = -1
-    i = 1
-  }
-  let mut value = 0
-  let mut any = false
-  let mut ok = true
-  while i < chars.length() {
-    let c = chars[i]
-    if c >= '0' && c <= '9' {
-      value = value * 10 + (c.to_int() - '0'.to_int())
-      any = true
-    } else {
-      ok = false
-    }
-    i = i + 1
-  }
-  if ok && any {
-    Some(sign * value)
-  } else {
-    None
-  }
-}
-
-///|
-fn parse_double_text(text : String) -> Double? {
-  // split mantissa/exponent, reuse int parsing for the parts
-  let chars = text.to_array()
-  let mut mantissa = ""
-  let mut exponent = ""
-  let mut in_exp = false
-  for c in chars {
-    if c == 'e' || c == 'E' {
-      in_exp = true
-    } else if in_exp {
-      exponent = exponent + c.to_string()
-    } else {
-      mantissa = mantissa + c.to_string()
-    }
-  }
-  let mut sign = 1.0
-  let mchars = mantissa.to_array()
-  let mut start = 0
-  if mchars.length() > 0 && mchars[0] == '-' {
-    sign = -1.0
-    start = 1
-  }
-  let mut int_part = ""
-  let mut frac_part = ""
-  let mut in_frac = false
-  for i = start; i < mchars.length(); i = i + 1 {
-    if mchars[i] == '.' {
-      in_frac = true
-    } else if in_frac {
-      frac_part = frac_part + mchars[i].to_string()
-    } else {
-      int_part = int_part + mchars[i].to_string()
-    }
-  }
-  let whole = if int_part == "" { Some(0) } else { parse_int_text(int_part) }
-  let frac = if frac_part == "" { Some(0) } else { parse_int_text(frac_part) }
-  match (whole, frac) {
-    (Some(w), Some(f)) => {
-      let mut scale = 1.0
-      for _ in frac_part.to_array() {
-        scale = scale * 10.0
-      }
-      let mut value = sign * (w.to_double() + f.to_double() / scale)
-      if exponent != "" {
-        match parse_int_text(exponent) {
-          Some(e) => {
-            let mut factor = 1.0
-            let steps = if e < 0 { -e } else { e }
-            for step = 0; step < steps; step = step + 1 {
-              factor = factor * 10.0
-            }
-            value = if e < 0 { value / factor } else { value * factor }
+  } else if first >= '1' && first <= '9' {
+    while p.pos < len && p.chars[p.pos] >= '0' && p.chars[p.pos] <= '9' {
+      let d = p.chars[p.pos].to_int() - '0'.to_int()
+      dbl_val = dbl_val * 10.0 + d.to_double()
+      if !int_overflow {
+        if int_val > 922337203685477580L {
+          int_overflow = true
+        } else {
+          let next = int_val * 10L + d.to_int64()
+          if next < 0L {
+            int_overflow = true
+          } else {
+            int_val = next
           }
-          None => return None
         }
       }
-      Some(value)
+      p.pos = p.pos + 1
     }
-    _ => None
+  } else {
+    return None
   }
+  // Optional fractional part (exact powers of 10; preserve leading zeros when int == 0)
+  let mut is_float = false
+  let mut leading_frac_zeros = 0
+  if p.pos < len && p.chars[p.pos] == '.' {
+    is_float = true
+    p.pos = p.pos + 1
+    if p.pos >= len || p.chars[p.pos] < '0' || p.chars[p.pos] > '9' {
+      return None
+    }
+    let mut frac_num = 0.0
+    let mut frac_div = 1.0
+    let mut frac_digits = 0
+    while p.pos < len && p.chars[p.pos] >= '0' && p.chars[p.pos] <= '9' {
+      let d = p.chars[p.pos].to_int() - '0'.to_int()
+      if dbl_val == 0.0 && frac_digits == 0 && d == 0 {
+        if leading_frac_zeros < 10000 {
+          leading_frac_zeros = leading_frac_zeros + 1
+        }
+      } else if frac_digits < 18 {
+        frac_num = frac_num * 10.0 + d.to_double()
+        frac_div = frac_div * 10.0
+        frac_digits = frac_digits + 1
+      }
+      p.pos = p.pos + 1
+    }
+    dbl_val = dbl_val + frac_num / frac_div
+  }
+  // Optional exponent part
+  let mut exp_val = 0
+  let mut exp_neg = false
+  if p.pos < len && (p.chars[p.pos] == 'e' || p.chars[p.pos] == 'E') {
+    is_float = true
+    p.pos = p.pos + 1
+    if p.pos < len && (p.chars[p.pos] == '+' || p.chars[p.pos] == '-') {
+      exp_neg = p.chars[p.pos] == '-'
+      p.pos = p.pos + 1
+    }
+    if p.pos >= len || p.chars[p.pos] < '0' || p.chars[p.pos] > '9' {
+      return None
+    }
+    while p.pos < len && p.chars[p.pos] >= '0' && p.chars[p.pos] <= '9' {
+      let d = p.chars[p.pos].to_int() - '0'.to_int()
+      if exp_val < 10000 {
+        exp_val = exp_val * 10 + d
+      }
+      p.pos = p.pos + 1
+    }
+  }
+  if !is_float && !int_overflow {
+    if !neg && int_val <= 2147483647L {
+      return Some(Int(int_val.to_int()))
+    }
+    if neg && int_val <= 2147483648L {
+      let signed = -int_val
+      return Some(Int(signed.to_int()))
+    }
+  }
+  // Compute Double using binary exponentiation; guard 0 * Infinity -> NaN
+  let mut res = if !is_float && !int_overflow {
+    int_val.to_double()
+  } else {
+    dbl_val
+  }
+  let net_exp = (if exp_neg { -exp_val } else { exp_val }) - leading_frac_zeros
+  if net_exp != 0 && res != 0.0 {
+    let pows = [
+      1.0e1, 1.0e2, 1.0e4, 1.0e8, 1.0e16, 1.0e32, 1.0e64, 1.0e128, 1.0e256,
+    ]
+    let mut e = if net_exp < 0 { -net_exp } else { net_exp }
+    if net_exp < 0 && e > 300 {
+      // Split large negative exponents so subnormal doubles (1e-309..1e-324) don't underflow early
+      res = res / 1.0e300
+      e = e - 300
+    } else if net_exp > 0 && e > 308 {
+      // Handle values like 0.1e309 == 1e308 while letting true overflow reach Infinity
+      res = res * 1.0e300
+      e = e - 300
+    }
+    if e >= 512 {
+      res = if net_exp < 0 { 0.0 } else { res * 1.0e308 * 1.0e308 }
+    } else {
+      let mut factor = 1.0
+      let mut idx = 0
+      while e > 0 && idx < pows.length() {
+        if (e & 1) == 1 {
+          factor = factor * pows[idx]
+        }
+        e = e >> 1
+        idx = idx + 1
+      }
+      res = if net_exp < 0 { res / factor } else { res * factor }
+    }
+  }
+  // Reject non-finite values (Infinity / NaN) that are not valid JSON numbers
+  if res != res || res > 1.7976931348623157e308 {
+    return None
+  }
+  Some(Double(if neg { -res } else { res }))
 }

@@ -50,19 +50,28 @@ pub(all) struct ParseIssue {
 
 ///|
 fn split_lines(text : String) -> Array[String] {
-  let chars = text.to_array()
   let out : Array[String] = []
-  let mut cur = ""
-  for i = 0; i < chars.length(); i = i + 1 {
-    if chars[i] == '\n' {
-      out.push(cur)
-      cur = ""
-    } else if chars[i] != '\r' {
-      cur = cur + chars[i].to_string()
+  let buf = StringBuilder()
+  let mut has_content = false
+  let mut first_char = true
+  for c in text {
+    if first_char {
+      first_char = false
+      if c.to_int() == 0xFEFF {
+        continue
+      }
+    }
+    if c == '\n' {
+      out.push(buf.to_string())
+      buf.reset()
+      has_content = false
+    } else if c != '\r' {
+      buf.write_char(c)
+      has_content = true
     }
   }
-  if cur.length() > 0 {
-    out.push(cur)
+  if has_content {
+    out.push(buf.to_string())
   }
   out
 }
@@ -78,11 +87,11 @@ fn trim(text : String) -> String {
   while end > start && (chars[end - 1] == ' ' || chars[end - 1] == '\t') {
     end = end - 1
   }
-  let mut out = ""
+  let buf = StringBuilder()
   for i = start; i < end; i = i + 1 {
-    out = out + chars[i].to_string()
+    buf.write_char(chars[i])
   }
-  out
+  buf.to_string()
 }
 
 ///|
@@ -97,8 +106,21 @@ fn first_field(v : Value, names : Array[String]) -> Value? {
 }
 
 ///|
+fn to_lower_ascii(text : String) -> String {
+  let buf = StringBuilder()
+  for c in text {
+    if c >= 'A' && c <= 'Z' {
+      buf.write_char(Int32::unsafe_to_char(c.to_int() + 32))
+    } else {
+      buf.write_char(c)
+    }
+  }
+  buf.to_string()
+}
+
+///|
 fn parse_dir(text : String) -> Dir? {
-  match text {
+  match to_lower_ascii(text) {
     "out" | "send" | "sent" | "client" | "c2s" | "request" => Some(Out)
     "in" | "recv" | "received" | "server" | "s2c" | "response" => Some(In)
     _ => None
@@ -130,9 +152,21 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
                   Str(s) =>
                     match parse_iso8601_ms(s) {
                       Some(d) => d
-                      None => 0.0
+                      None => {
+                        issues.push({
+                          line: li + 1,
+                          message: "invalid timestamp \"" + s + "\", assumed 0",
+                        })
+                        0.0
+                      }
                     }
-                  _ => 0.0
+                  _ => {
+                    issues.push({
+                      line: li + 1,
+                      message: "non-numeric/non-string timestamp, assumed 0",
+                    })
+                    0.0
+                  }
                 }
             }
           None => 0.0
@@ -149,7 +183,14 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
                 Out
               }
             }
-          _ => Out
+          Some(_) => {
+            issues.push({
+              line: li + 1,
+              message: "non-string direction, assumed out",
+            })
+            Out
+          }
+          None => Out
         }
         let payload = match first_field(doc, ["payload", "data", "message"]) {
           Some(Str(s)) =>
@@ -175,6 +216,9 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
 
 ///|
 fn digits_to_int(chars : Array[Char], start : Int32, len : Int32) -> Int32? {
+  if start + len > chars.length() {
+    return None
+  }
   let mut value = 0
   for i = 0; i < len; i = i + 1 {
     let c = chars[start + i]
@@ -187,15 +231,31 @@ fn digits_to_int(chars : Array[Char], start : Int32, len : Int32) -> Int32? {
 }
 
 ///|
-/// Parse an ISO-8601 timestamp ("2026-12-25T08:00:00.123Z" or
-/// with a +HH:MM offset) to epoch milliseconds. Many real log
+fn days_in_month(year : Int32, month : Int32) -> Int32 {
+  match month {
+    1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+    4 | 6 | 9 | 11 => 30
+    2 =>
+      if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+        29
+      } else {
+        28
+      }
+    _ => 0
+  }
+}
+
+///|
+/// Parse an ISO-8601 timestamp ("2026-12-25T08:00:00.123Z",
+/// "+08:00", or "+0800") to epoch milliseconds. Many real log
 /// exporters emit ISO strings instead of epoch numbers.
 pub fn parse_iso8601_ms(text : String) -> Double? {
   let chars = text.to_array()
-  if chars.length() < 19 ||
+  let len = chars.length()
+  if len < 19 ||
     chars[4] != '-' ||
     chars[7] != '-' ||
-    (chars[10] != 'T' && chars[10] != ' ') ||
+    (chars[10] != 'T' && chars[10] != 't' && chars[10] != ' ') ||
     chars[13] != ':' ||
     chars[16] != ':' {
     return None
@@ -210,41 +270,63 @@ pub fn parse_iso8601_ms(text : String) -> Double? {
     month < 1 ||
     month > 12 ||
     day < 1 ||
-    day > 31 ||
+    day > days_in_month(year, month) ||
+    hour < 0 ||
     hour > 23 ||
+    minute < 0 ||
     minute > 59 ||
+    second < 0 ||
     second > 60 {
     return None
   }
   let mut idx = 19
   let mut frac_ms = 0
-  if idx < chars.length() && chars[idx] == '.' {
+  if idx < len && chars[idx] == '.' {
     idx = idx + 1
+    let mut digits = 0
     let mut scale = 100
-    while idx < chars.length() && chars[idx] >= '0' && chars[idx] <= '9' {
+    while idx < len && chars[idx] >= '0' && chars[idx] <= '9' {
       if scale > 0 {
         frac_ms = frac_ms + (chars[idx].to_int() - '0'.to_int()) * scale
         scale = scale / 10
       }
+      digits = digits + 1
       idx = idx + 1
+    }
+    if digits == 0 {
+      return None
     }
   }
   let mut offset_min = 0
-  if idx < chars.length() && chars[idx] != 'Z' && chars[idx] != 'z' {
-    if (chars[idx] == '+' || chars[idx] == '-') &&
-      idx + 5 < chars.length() + 1 &&
-      idx + 6 <= chars.length() {
+  if idx < len {
+    if chars[idx] == 'Z' || chars[idx] == 'z' {
+      idx = idx + 1
+    } else if chars[idx] == '+' || chars[idx] == '-' {
       let sign = if chars[idx] == '-' { -1 } else { 1 }
-      let oh = digits_to_int(chars, idx + 1, 2).unwrap_or(-1)
-      let om = if chars[idx + 3] == ':' {
-        digits_to_int(chars, idx + 4, 2).unwrap_or(-1)
-      } else {
-        digits_to_int(chars, idx + 3, 2).unwrap_or(-1)
+      idx = idx + 1
+      let oh = match digits_to_int(chars, idx, 2) {
+        Some(v) => v
+        None => return None
+      }
+      idx = idx + 2
+      if idx < len && chars[idx] == ':' {
+        idx = idx + 1
+      }
+      let om = match digits_to_int(chars, idx, 2) {
+        Some(v) => v
+        None => return None
+      }
+      idx = idx + 2
+      if oh > 23 || om > 59 {
+        return None
       }
       offset_min = sign * (oh * 60 + om)
     } else {
       return None
     }
+  }
+  if idx != len {
+    return None
   }
   // days-from-civil (Howard Hinnant's algorithm)
   let y = if month <= 2 { year - 1 } else { year }

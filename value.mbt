@@ -145,16 +145,16 @@ pub fn Value::get_field(self : Value, name : String) -> Value? {
 /// Split a dotted path "a.b.c" into segments.
 pub fn split_path(path : String) -> Array[String] {
   let parts : Array[String] = []
-  let mut current = ""
-  for c in path.to_array() {
+  let buf = StringBuilder()
+  for c in path {
     if c == '.' {
-      parts.push(current)
-      current = ""
+      parts.push(buf.to_string())
+      buf.reset()
     } else {
-      current = current + c.to_string()
+      buf.write_char(c)
     }
   }
-  parts.push(current)
+  parts.push(buf.to_string())
   parts
 }
 

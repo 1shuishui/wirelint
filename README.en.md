@@ -20,9 +20,10 @@ Aliases: `ts`/`timestamp`/`time` (epoch ms number or ISO-8601 string), `dir`/`di
 
 - `orphan_request` — id sent, no response ever arrived (pinned to the request frame)
 - `duplicate_response`, `response_without_request`, `duplicate_request_id` (in-flight reuse)
-- `timeout` (configurable) plus slowest-calls Top N (id/method/frame/latency)
+- `timeout` (configurable), latency distribution (`min`/`avg`/`p50`/`p95`/`p99`/`max`), plus slowest-calls Top N (id/method/frame/latency)
+- `error_responses` count for JSON-RPC error responses
 - `heartbeat_gap` (methods and budget configurable)
-- `invalid_frame`, `timestamp_regression`
+- `invalid_frame` (including empty batch `[]` and conflicting `result`/`error`/`method` objects), `timestamp_regression`
 - JSON-RPC batch arrays expand automatically; numeric and string ids are distinct (`1` ≠ `"1"`); bidirectional requests pair by direction
 
 ## State-machine rule DSL
@@ -30,19 +31,26 @@ Aliases: `ts`/`timestamp`/`time` (epoch ms number or ISO-8601 string), `dir`/`di
 ```
 initial connected
 require auth before * dir=out
-on auth dir=out from connected to authed
+require_ok auth before trade.* dir=out
+on auth dir=out from connected to authing
+on_ok auth from authing to authed
+on_error auth from authing to connected
 on subscribe dir=out from authed to streaming
-forbid trade.place in connected
+forbid trade.* in connected,authing
+expect * jsonrpc == "2.0"
+expect auth params.token exists dir=out
 seq params.seq monotonic dir=in reset_on reconnect
 max_gap tick 5000 dir=in
 ```
 
-- `require A before B` — B (or any method `*`) must not appear before A
-- `on M from S to T` — transitions; a covered method in a non-matching state is `illegal_transition`
-- `forbid M in S` — M banned while in state S
-- `seq PATH monotonic` — numeric payload field must increase by exactly 1; gaps/duplicates/regressions reported separately; `reset_on M` clears the baseline on reconnect-style methods
+- `require A before B` — B (exact name, prefix glob `trade.*`, or `*`) must not appear before A
+- `require_ok A before B` — B must not appear before request A receives a successful (non-error) response (`require_ok_before`)
+- `on M from S to T` — method-triggered transition; `on_ok M` / `on_error M` — transition on successful / error response to request M; `from` accepts `*` or comma-separated states
+- `forbid M in S` — M banned while in state S (supports comma-separated states)
+- `expect M PATH (exists | == JSON | != JSON)` — payload field assertion on matching method frames (`field_assertion_failed`)
+- `seq PATH monotonic` — numeric payload field must increase by exactly 1 (works inside batch frames); gaps/duplicates/regressions reported separately; `reset_on M` clears the baseline on reconnect-style methods
 - `max_gap METHOD MS` — consecutive METHOD frames may not be more than MS apart; catches stalled push streams and custom heartbeats (warning)
-- `dir=in|out` scopes a rule to one direction
+- `dir=in|out` scopes a rule to one direction (invalid `dir=` options report parse errors)
 
 ## Usage
 
@@ -52,13 +60,15 @@ let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
   rules_text,
   @wirelint.default_config(),
 )
-println(@wirelint.report_to_text(report)) // error/warning graded
+println(@wirelint.report_to_text(report)) // error/warning graded + latency percentiles
 println(@wirelint.report_to_markdown(report)) // Markdown incident summary
-let json = @wirelint.report_to_json(report) // includes severity
-@env.exit(@wirelint.exit_code(report)) // CI gate: 1 on violations, else 0
+let json = @wirelint.report_to_json(report) // includes severity & latency stats
+@env.exit(@wirelint.exit_code(report)) // CI gate: 1 on any violation, else 0
+// Or fail only on protocol errors (allow warnings):
+// @env.exit(@wirelint.exit_code_with(report, @wirelint.FailOn::ErrorsOnly))
 ```
 
-Demo: `moon run cmd/main` (non-zero exit when violations exist). Scenarios: `moon run examples/scenarios` (CI gate, custom thresholds, JSON report).
+Demo: `moon run cmd/main` (non-zero exit when violations exist). Scenarios: `moon run examples/scenarios` (CI gate, custom thresholds, response-triggered rules, JSON report).
 
 ## Relation to neighboring packages
 

@@ -384,3 +384,261 @@ test "kind counts aggregate violations" {
     content="true",
   )
 }
+
+///|
+test "json parser handles epoch ms, unicode escapes, and rejects malformed input" {
+  // 13-digit epoch ms must not overflow Int32
+  let log =
+    #|{"ts":1735689600000,"dir":"out","payload":{"jsonrpc":"2.0","id":1,"method":"auth"}}
+    #|{"ts":1735689600150,"dir":"in","payload":{"jsonrpc":"2.0","id":1,"result":{"ok":true}}}
+  let report = run(log, "")
+  debug_inspect(report.violations.length(), content="0")
+  debug_inspect(report.latency.min_ms, content="150")
+  // Int32 boundaries & scientific notation with '+'
+  debug_inspect(
+    @wirelint.parse_json("2147483647").unwrap().as_double().unwrap(),
+    content="2147483647",
+  )
+  debug_inspect(
+    @wirelint.parse_json("-2147483648").unwrap().as_double().unwrap(),
+    content="-2147483648",
+  )
+  debug_inspect(
+    @wirelint.parse_json("1.5e+3").unwrap().as_double().unwrap(),
+    content="1500",
+  )
+  debug_inspect(
+    @wirelint.parse_json("2.5e-2").unwrap().as_double().unwrap(),
+    content="0.025",
+  )
+  // Unicode escapes including BMP and surrogate pair
+  let u = @wirelint.parse_json("\"\\u0041\\u4e2d\\uD83D\\uDE00\\/\\b\\f\"").unwrap()
+  match u {
+    Str(s) => {
+      debug_inspect(s.contains("A中😀/"), content="true")
+      // Round-trip control characters through to_json -> parse_json
+      let rt = @wirelint.parse_json(u.to_json()).unwrap()
+      debug_inspect(@wirelint.values_equal(u, rt), content="true")
+    }
+    _ => panic()
+  }
+  // Reject malformed JSON
+  debug_inspect(@wirelint.parse_json("{a: 1}") is None, content="true")
+  debug_inspect(@wirelint.parse_json("01") is None, content="true")
+  debug_inspect(@wirelint.parse_json("1-2") is None, content="true")
+  debug_inspect(@wirelint.parse_json("\"\\uD800\"") is None, content="true")
+  debug_inspect(@wirelint.parse_json("\"\\uDC00\"") is None, content="true")
+  debug_inspect(@wirelint.parse_json("[1,]") is None, content="true")
+}
+
+///|
+test "iso8601 compact offset and invalid timestamp issue" {
+  // Compact +0800 offset (no colon) matches +08:00
+  debug_inspect(
+    @wirelint.parse_iso8601_ms("2026-01-01T08:00:00.500+0800").unwrap(),
+    content="1767225600500",
+  )
+  // Invalid offsets / trailing garbage rejected
+  debug_inspect(
+    @wirelint.parse_iso8601_ms("2026-01-01T00:00:00+25:00") is None,
+    content="true",
+  )
+  debug_inspect(
+    @wirelint.parse_iso8601_ms("2026-01-01T00:00:00Zextra") is None,
+    content="true",
+  )
+  debug_inspect(
+    @wirelint.parse_iso8601_ms("2026-01-01T00:00:00.Z") is None,
+    content="true",
+  )
+  // Unparseable timestamp string records a ParseIssue
+  let log = "{\"ts\":\"not-a-date\",\"dir\":\"out\",\"payload\":{\"method\":\"ping\"}}"
+  let (_, issues, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+  )
+  debug_inspect(issues.length(), content="1")
+  debug_inspect(issues[0].message.contains("invalid timestamp"), content="true")
+}
+
+///|
+test "json-rpc 2.0 invalid edge cases and error_responses count" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":[]}
+    #|{"ts":10,"dir":"out","payload":{"id":1,"method":"a"}}
+    #|{"ts":20,"dir":"in","payload":{"id":1,"result":1,"error":{"code":-1}}}
+    #|{"ts":30,"dir":"out","payload":{"id":2,"method":"b","result":1}}
+    #|{"ts":40,"dir":"out","payload":{"id":3,"method":"c"}}
+    #|{"ts":50,"dir":"in","payload":{"id":3,"error":{"code":-32000,"message":"fail"}}}
+  let report = run(log, "")
+  debug_inspect(
+    kinds(report),
+    content="\"invalid_frame@1,orphan_request@2,invalid_frame@3,invalid_frame@4\"",
+  )
+  debug_inspect(report.error_responses, content="1")
+  debug_inspect(
+    @wirelint.report_to_json(report).contains("\"error_responses\":1"),
+    content="true",
+  )
+}
+
+///|
+test "latency stats percentiles and graded CI exit_code_with" {
+  // 10 completed calls with latencies 10, 20, ..., 90, 6000 (1 timeout warning, 0 errors)
+  let buf = StringBuilder()
+  for i = 1; i <= 10; i = i + 1 {
+    let start = i * 10000
+    let lat = if i == 10 { 6000 } else { i * 10 }
+    buf.write_string("{\"ts\":")
+    buf.write_string(start.to_string())
+    buf.write_string(",\"dir\":\"out\",\"payload\":{\"id\":")
+    buf.write_string(i.to_string())
+    buf.write_string(",\"method\":\"m\"}}\n")
+    buf.write_string("{\"ts\":")
+    buf.write_string((start + lat).to_string())
+    buf.write_string(",\"dir\":\"in\",\"payload\":{\"id\":")
+    buf.write_string(i.to_string())
+    buf.write_string(",\"result\":true}}\n")
+  }
+  let report = run(buf.to_string(), "")
+  debug_inspect(report.latency.count, content="10")
+  debug_inspect(report.latency.min_ms, content="10")
+  debug_inspect(report.latency.p50_ms, content="50")
+  debug_inspect(report.latency.p95_ms, content="6000")
+  debug_inspect(report.latency.p99_ms, content="6000")
+  debug_inspect(report.latency.max_ms, content="6000")
+  // Only a timeout warning exists: Any -> 1, ErrorsOnly -> 0
+  debug_inspect(@wirelint.exit_code(report), content="1")
+  debug_inspect(
+    @wirelint.exit_code_with(report, @wirelint.FailOn::Any),
+    content="1",
+  )
+  debug_inspect(
+    @wirelint.exit_code_with(report, @wirelint.FailOn::ErrorsOnly),
+    content="0",
+  )
+  debug_inspect(
+    @wirelint.report_to_text(report).contains("p50=50"),
+    content="true",
+  )
+  debug_inspect(
+    @wirelint.report_to_markdown(report).contains("p50 50"),
+    content="true",
+  )
+}
+
+///|
+test "response-triggered transitions on_ok, on_error, require_ok, and wildcards" {
+  let rules =
+    #|initial connected
+    #|on auth dir=out from connected to authing
+    #|on_error auth from authing to connected
+    #|on_ok auth from authing to authed
+    #|require_ok auth before trade.* dir=out
+    #|forbid trade.* in connected,authing dir=out
+  // Attempt 1: auth fails -> returns to connected; trade.place fails both require_ok and forbid
+  // Attempt 2: auth succeeds -> authed; trade.cancel succeeds
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"ts":10,"dir":"in","payload":{"id":1,"error":{"code":-1,"message":"bad token"}}}
+    #|{"ts":20,"dir":"out","payload":{"id":2,"method":"trade.place"}}
+    #|{"ts":30,"dir":"in","payload":{"id":2,"error":{"code":-2}}}
+    #|{"ts":40,"dir":"out","payload":{"id":3,"method":"auth"}}
+    #|{"ts":50,"dir":"in","payload":{"id":3,"result":{"ok":true}}}
+    #|{"ts":60,"dir":"out","payload":{"id":4,"method":"trade.cancel"}}
+    #|{"ts":70,"dir":"in","payload":{"id":4,"result":{"ok":true}}}
+  let (report, _, rule_errors) = @wirelint.analyze_jsonl(
+    log,
+    rules,
+    @wirelint.default_config(),
+  )
+  debug_inspect(rule_errors.length(), content="0")
+  debug_inspect(
+    kinds(report),
+    content="\"require_ok_before@3,forbidden_in_state@3\"",
+  )
+}
+
+///|
+test "expect field assertions, quoted values, and dir validation" {
+  let rules =
+    #|expect * jsonrpc == "2.0"
+    #|expect auth params.token exists dir=out
+    #|expect trade.* params.side != "invalid side" dir=out
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"jsonrpc":"1.0","id":1,"method":"auth","params":{}}}
+    #|{"ts":10,"dir":"in","payload":{"jsonrpc":"2.0","id":1,"result":true}}
+    #|{"ts":20,"dir":"out","payload":{"jsonrpc":"2.0","id":2,"method":"trade.place","params":{"side":"invalid side"}}}
+    #|{"ts":30,"dir":"in","payload":{"jsonrpc":"2.0","id":2,"result":true}}
+  let (report, _, rule_errors) = @wirelint.analyze_jsonl(
+    log,
+    rules,
+    @wirelint.default_config(),
+  )
+  debug_inspect(rule_errors.length(), content="0")
+  debug_inspect(
+    kinds(report),
+    content="\"field_assertion_failed@1,field_assertion_failed@1,field_assertion_failed@3\"",
+  )
+  // Malformed dir= option should report a rule parse error
+  let (_, bad_dir_errors) = @wirelint.parse_rules("forbid x in s dir=outbound")
+  debug_inspect(bad_dir_errors.length(), content="1")
+}
+
+///|
+test "batch frame seq monotonicity and reset_on" {
+  let rules = "seq params.seq monotonic dir=in reset_on reconnect"
+  let log =
+    #|{"ts":0,"dir":"in","payload":[{"method":"tick","params":{"seq":1}},{"method":"tick","params":{"seq":2}},{"method":"tick","params":{"seq":4}}]}
+    #|{"ts":10,"dir":"in","payload":[{"method":"reconnect"},{"method":"tick","params":{"seq":1}},{"method":"tick","params":{"seq":2}}]}
+  let report = run(log, rules)
+  debug_inspect(kinds(report), content="\"seq_gap@1\"")
+}
+
+///|
+test "markdown report escapes pipe characters in details" {
+  let log = "{\"ts\":0,\"dir\":\"out\",\"payload\":{\"id\":\"a|b\",\"method\":\"m|n\"}}"
+  let report = run(log, "")
+  let md = @wirelint.report_to_markdown(report)
+  debug_inspect(md.contains("a\\|b"), content="true")
+  debug_inspect(md.contains("m\\|n"), content="true")
+}
+
+///|
+test "scale: 2000-frame stream analyzes cleanly in O(n)" {
+  let buf = StringBuilder()
+  for i = 1; i <= 1000; i = i + 1 {
+    let ts = i * 20
+    buf.write_string("{\"ts\":")
+    buf.write_string(ts.to_string())
+    buf.write_string(
+      ",\"dir\":\"out\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":",
+    )
+    buf.write_string(i.to_string())
+    buf.write_string(",\"method\":\"ping.req\"}}\n")
+    buf.write_string("{\"ts\":")
+    buf.write_string((ts + 5).to_string())
+    buf.write_string(",\"dir\":\"in\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":")
+    buf.write_string(i.to_string())
+    buf.write_string(",\"result\":{\"seq\":")
+    buf.write_string(i.to_string())
+    buf.write_string("}}}\n")
+  }
+  let rules =
+    #|expect * jsonrpc == "2.0"
+    #|seq result.seq monotonic dir=in
+  let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
+    buf.to_string(),
+    rules,
+    @wirelint.default_config(),
+  )
+  debug_inspect(issues.length(), content="0")
+  debug_inspect(rule_errors.length(), content="0")
+  debug_inspect(report.frames, content="2000")
+  debug_inspect(report.requests, content="1000")
+  debug_inspect(report.responses, content="1000")
+  debug_inspect(report.violations.length(), content="0")
+  debug_inspect(report.latency.count, content="1000")
+  debug_inspect(report.latency.p99_ms, content="5")
+}

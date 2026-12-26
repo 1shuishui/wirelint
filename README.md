@@ -21,9 +21,10 @@ WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消�
 - **孤儿请求** `orphan_request`：发了 id 没等到响应（定位到请求帧）
 - **重复响应** `duplicate_response`、**无请求响应** `response_without_request`
 - **在途 ID 复用** `duplicate_request_id`
-- **超时** `timeout`（可配阈值）+ **最慢调用 Top N**（id/方法/帧号/耗时）
+- **超时** `timeout`（可配阈值）+ **延迟分位统计**（min / avg / p50 / p95 / p99 / max）+ **最慢调用 Top N**（id/方法/帧号/耗时）
+- **错误响应统计** `error_responses`：汇总返回 JSON-RPC `error` 的响应数
 - **心跳断档** `heartbeat_gap`（心跳方法与间隔可配）
-- **非法帧** `invalid_frame`、**时间戳倒退** `timestamp_regression`
+- **非法帧** `invalid_frame`（含空 batch `[]`、`result`/`error`/`method` 冲突帧）、**时间戳倒退** `timestamp_regression`
 - 批量帧（JSON-RPC batch 数组）自动展开；数字 id 与字符串 id 严格区分（`1` ≠ `"1"`）；双向请求按方向配对
 
 ## 状态机规则 DSL
@@ -31,19 +32,26 @@ WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消�
 ```
 initial connected
 require auth before * dir=out
-on auth dir=out from connected to authed
+require_ok auth before trade.* dir=out
+on auth dir=out from connected to authing
+on_ok auth from authing to authed
+on_error auth from authing to connected
 on subscribe dir=out from authed to streaming
-forbid trade.place in connected
+forbid trade.* in connected,authing
+expect * jsonrpc == "2.0"
+expect auth params.token exists dir=out
 seq params.seq monotonic dir=in reset_on reconnect
 max_gap tick 5000 dir=in
 ```
 
-- `require A before B`：B（或任意方法 `*`）不得在 A 出现之前发送（未鉴权先发业务帧）
-- `on M from S to T`：状态转移；M 有转移规则但当前状态不匹配即 `illegal_transition`
-- `forbid M in S`：状态 S 下禁止 M
-- `seq 路径 monotonic`：载荷中数值字段须逐帧 +1，跳号/重复/倒退分别报告；`reset_on M` 在重连类方法出现时重置基线
+- `require A before B`：B（精确名、前缀通配如 `trade.*` 或 `*`）不得在 A 出现之前发送
+- `require_ok A before B`：B 不得在 A 收到**成功响应**之前发送（鉴权失败后发业务帧直接命中 `require_ok_before`）
+- `on M from S to T`：方法触发的状态转移；`on_ok M` / `on_error M`：分别在请求 M 收到成功/错误响应时触发状态转移；`from` 支持 `*` 或逗号列表（如 `connected,authing`）
+- `forbid M in S`：状态 S（支持逗号列表）下禁止 M
+- `expect M 路径 (exists | == JSON值 | != JSON值)`：对匹配方法帧做载荷字段断言（违约类型 `field_assertion_failed`）
+- `seq 路径 monotonic`：载荷中数值字段须逐帧 +1（支持 batch 批量帧），跳号/重复/倒退分别报告；`reset_on M` 在重连类方法出现时重置基线
 - `max_gap 方法 毫秒`：该方法相邻帧间隔不得超过上限，抓推送流停滞与自定义心跳（warning 级）
-- `dir=in|out` 限定方向，省略为双向
+- `dir=in|out` 限定方向，省略为双向（无效 `dir=` 选项会报规则解析错误）
 
 ## 用法
 
@@ -53,14 +61,15 @@ let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
   rules_text,
   @wirelint.default_config(),
 )
-println(@wirelint.report_to_text(report)) // 人读报告（error/warning 分级汇总）
+println(@wirelint.report_to_text(report)) // 人读报告（含 error/warning 分级与 p50/p95/p99 延迟）
 println(@wirelint.report_to_markdown(report)) // Markdown 事故摘要
-let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 字段）
-// CI 门禁：有违规退出码 1、无违规 0
+let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 与 latency 统计）
+// CI 门禁：任意违约退出 1，或仅 error 级违约退出 1
 @env.exit(@wirelint.exit_code(report))
+// @env.exit(@wirelint.exit_code_with(report, @wirelint.FailOn::ErrorsOnly))
 ```
 
-演示：`moon run cmd/main`（内嵌样例会话，有违规时退出码非零）；场景示例：`moon run examples/scenarios`（CI 门禁、自定义阈值、JSON 报告）。
+演示：`moon run cmd/main`（内嵌样例会话，有违规时退出码非零）；场景示例：`moon run examples/scenarios`（CI 门禁、自定义阈值、响应触发规则、JSON 报告）。
 
 样例会话的报告节选：
 

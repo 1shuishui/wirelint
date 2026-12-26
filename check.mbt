@@ -44,13 +44,39 @@ pub(all) struct SlowCall {
 }
 
 ///|
+pub(all) struct LatencyStats {
+  count : Int32
+  min_ms : Double
+  avg_ms : Double
+  p50_ms : Double
+  p95_ms : Double
+  p99_ms : Double
+  max_ms : Double
+}
+
+///|
+pub fn empty_latency_stats() -> LatencyStats {
+  {
+    count: 0,
+    min_ms: 0.0,
+    avg_ms: 0.0,
+    p50_ms: 0.0,
+    p95_ms: 0.0,
+    p99_ms: 0.0,
+    max_ms: 0.0,
+  }
+}
+
+///|
 pub(all) struct Report {
   frames : Int32
   requests : Int32
   responses : Int32
+  error_responses : Int32
   notifications : Int32
   violations : Array[Violation]
   slow : Array[SlowCall]
+  latency : LatencyStats
 }
 
 ///|
@@ -63,6 +89,47 @@ priv struct Pending {
 }
 
 ///|
+fn percentile_sorted(sorted : Array[Double], pct : Int32) -> Double {
+  let n = sorted.length()
+  if n == 0 {
+    return 0.0
+  }
+  let rank = (pct.to_int64() * n.to_int64() + 99L) / 100L - 1L
+  let idx = if rank < 0L {
+    0
+  } else if rank >= n.to_int64() {
+    n - 1
+  } else {
+    rank.to_int()
+  }
+  sorted[idx]
+}
+
+///|
+fn compute_latency_stats(calls : Array[SlowCall]) -> LatencyStats {
+  let n = calls.length()
+  if n == 0 {
+    return empty_latency_stats()
+  }
+  let lats : Array[Double] = []
+  let mut sum = 0.0
+  for c in calls {
+    lats.push(c.latency_ms)
+    sum = sum + c.latency_ms
+  }
+  lats.sort_by(fn(a, b) { if a < b { -1 } else if a > b { 1 } else { 0 } })
+  {
+    count: n,
+    min_ms: lats[0],
+    avg_ms: sum / n.to_double(),
+    p50_ms: percentile_sorted(lats, 50),
+    p95_ms: percentile_sorted(lats, 95),
+    p99_ms: percentile_sorted(lats, 99),
+    max_ms: lats[n - 1],
+  }
+}
+
+///|
 /// Analyze a frame stream. Violations are sorted by frame
 /// number so the report reads along the timeline.
 pub fn analyze(
@@ -71,17 +138,20 @@ pub fn analyze(
   ruleset : RuleSet,
 ) -> Report {
   let violations : Array[Violation] = []
-  let pending : Array[Pending] = []
-  let completed_ids : Array[String] = [] // "dir|id" of answered requests
+  let pending : Map[String, Pending] = Map([])
+  let completed_ids : Map[String, Bool] = Map([])
   let calls : Array[SlowCall] = []
   let mut requests = 0
   let mut responses = 0
+  let mut error_responses = 0
   let mut notifications = 0
   let mut prev_ts = -1.0e18
-  // heartbeat last-seen per "dir|method"
-  let hb_keys : Array[String] = []
-  let hb_last : Array[Double] = []
-  let hb_frame : Array[Int32] = []
+  // heartbeat lookup set and last-seen (ts_ms, frame) per "dir|method"
+  let hb_set : Map[String, Bool] = Map([])
+  for m in config.heartbeat_methods {
+    hb_set.set(m, true)
+  }
+  let hb_state : Map[String, (Double, Int32)] = Map([])
   for frame in frames {
     if frame.ts_ms < prev_ts {
       violations.push({
@@ -108,13 +178,8 @@ pub fn analyze(
         Notification => notifications = notifications + 1
         Request => {
           requests = requests + 1
-          let mut duplicate = false
-          for p in pending {
-            if p.id == msg.id && p.dir == frame.dir {
-              duplicate = true
-            }
-          }
-          if duplicate {
+          let key = frame.dir.name() + "|" + msg.id
+          if pending.contains(key) {
             violations.push({
               kind: "duplicate_request_id",
               frame: frame.index,
@@ -126,7 +191,7 @@ pub fn analyze(
               ")",
             })
           } else {
-            pending.push({
+            pending.set(key, {
               id: msg.id,
               method_name: msg.method_name,
               frame: frame.index,
@@ -137,100 +202,90 @@ pub fn analyze(
         }
         Response => {
           responses = responses + 1
-          let key = frame.dir.opposite().name() + "|" + msg.id
-          let mut found = -1
-          for i = 0; i < pending.length(); i = i + 1 {
-            if pending[i].id == msg.id &&
-              pending[i].dir == frame.dir.opposite() &&
-              found < 0 {
-              found = i
-            }
+          if msg.is_error {
+            error_responses = error_responses + 1
           }
-          if found >= 0 {
-            let p = pending[found]
-            ignore(pending.remove(found))
-            completed_ids.push(key)
-            let latency = frame.ts_ms - p.ts_ms
-            calls.push({
-              id: msg.id,
-              method_name: p.method_name,
-              frame: p.frame,
-              latency_ms: latency,
-            })
-            if latency > config.timeout_ms {
-              violations.push({
-                kind: "timeout",
-                frame: frame.index,
-                ts_ms: frame.ts_ms,
-                detail: "request id " +
-                msg.id +
-                " (" +
-                p.method_name +
-                ", frame " +
-                p.frame.to_string() +
-                ") took " +
-                latency.to_string() +
-                " ms > " +
-                config.timeout_ms.to_string() +
-                " ms",
+          let key = frame.dir.opposite().name() + "|" + msg.id
+          match pending.get(key) {
+            Some(p) => {
+              pending.remove(key)
+              completed_ids.set(key, true)
+              let latency = frame.ts_ms - p.ts_ms
+              calls.push({
+                id: msg.id,
+                method_name: p.method_name,
+                frame: p.frame,
+                latency_ms: latency,
               })
+              if latency > config.timeout_ms {
+                violations.push({
+                  kind: "timeout",
+                  frame: frame.index,
+                  ts_ms: frame.ts_ms,
+                  detail: "request id " +
+                  msg.id +
+                  " (" +
+                  p.method_name +
+                  ", frame " +
+                  p.frame.to_string() +
+                  ") took " +
+                  latency.to_string() +
+                  " ms > " +
+                  config.timeout_ms.to_string() +
+                  " ms",
+                })
+              }
             }
-          } else if completed_ids.contains(key) {
-            violations.push({
-              kind: "duplicate_response",
-              frame: frame.index,
-              ts_ms: frame.ts_ms,
-              detail: "duplicate response for id " + msg.id,
-            })
-          } else {
-            violations.push({
-              kind: "response_without_request",
-              frame: frame.index,
-              ts_ms: frame.ts_ms,
-              detail: "response id " + msg.id + " has no matching request",
-            })
+            None =>
+              if completed_ids.contains(key) {
+                violations.push({
+                  kind: "duplicate_response",
+                  frame: frame.index,
+                  ts_ms: frame.ts_ms,
+                  detail: "duplicate response for id " + msg.id,
+                })
+              } else {
+                violations.push({
+                  kind: "response_without_request",
+                  frame: frame.index,
+                  ts_ms: frame.ts_ms,
+                  detail: "response id " + msg.id + " has no matching request",
+                })
+              }
           }
         }
       }
-      if config.heartbeat_methods.contains(msg.method_name) {
+      if msg.method_name.length() > 0 && hb_set.contains(msg.method_name) {
         let key = frame.dir.name() + "|" + msg.method_name
-        let mut idx = -1
-        for i = 0; i < hb_keys.length(); i = i + 1 {
-          if hb_keys[i] == key {
-            idx = i
+        match hb_state.get(key) {
+          Some((last_ts, last_frame)) => {
+            let gap = frame.ts_ms - last_ts
+            if gap > config.heartbeat_gap_ms {
+              violations.push({
+                kind: "heartbeat_gap",
+                frame: frame.index,
+                ts_ms: frame.ts_ms,
+                detail: "heartbeat \"" +
+                msg.method_name +
+                "\" (" +
+                frame.dir.name() +
+                ") gap " +
+                gap.to_string() +
+                " ms since frame " +
+                last_frame.to_string() +
+                " > " +
+                config.heartbeat_gap_ms.to_string() +
+                " ms",
+              })
+            }
+            hb_state.set(key, (frame.ts_ms, frame.index))
           }
-        }
-        if idx >= 0 {
-          let gap = frame.ts_ms - hb_last[idx]
-          if gap > config.heartbeat_gap_ms {
-            violations.push({
-              kind: "heartbeat_gap",
-              frame: frame.index,
-              ts_ms: frame.ts_ms,
-              detail: "heartbeat \"" +
-              msg.method_name +
-              "\" (" +
-              frame.dir.name() +
-              ") gap " +
-              gap.to_string() +
-              " ms since frame " +
-              hb_frame[idx].to_string() +
-              " > " +
-              config.heartbeat_gap_ms.to_string() +
-              " ms",
-            })
-          }
-          hb_last[idx] = frame.ts_ms
-          hb_frame[idx] = frame.index
-        } else {
-          hb_keys.push(key)
-          hb_last.push(frame.ts_ms)
-          hb_frame.push(frame.index)
+          None => hb_state.set(key, (frame.ts_ms, frame.index))
         }
       }
     }
   }
-  for p in pending {
+  pending.each(fn(_k, p) {
     violations.push({
       kind: "orphan_request",
       frame: p.frame,
@@ -243,30 +298,29 @@ pub fn analyze(
       p.dir.name() +
       ") never got a response",
     })
-  }
+  })
   for v in apply_rules(frames, ruleset) {
     violations.push(v)
   }
-  // sort violations by frame (insertion sort; reports are small)
-  for i = 1; i < violations.length(); i = i + 1 {
-    let mut j = i
-    while j > 0 && violations[j].frame < violations[j - 1].frame {
-      let tmp = violations[j]
-      violations[j] = violations[j - 1]
-      violations[j - 1] = tmp
-      j = j - 1
+  violations.sort_by(fn(a, b) {
+    if a.frame < b.frame {
+      -1
+    } else if a.frame > b.frame {
+      1
+    } else {
+      0
     }
-  }
-  // slowest calls first
-  for i = 1; i < calls.length(); i = i + 1 {
-    let mut j = i
-    while j > 0 && calls[j].latency_ms > calls[j - 1].latency_ms {
-      let tmp = calls[j]
-      calls[j] = calls[j - 1]
-      calls[j - 1] = tmp
-      j = j - 1
+  })
+  let latency = compute_latency_stats(calls)
+  calls.sort_by(fn(a, b) {
+    if a.latency_ms > b.latency_ms {
+      -1
+    } else if a.latency_ms < b.latency_ms {
+      1
+    } else {
+      0
     }
-  }
+  })
   let slow : Array[SlowCall] = []
   for i = 0; i < calls.length() && i < config.slow_top_n; i = i + 1 {
     slow.push(calls[i])
@@ -275,9 +329,11 @@ pub fn analyze(
     frames: frames.length(),
     requests,
     responses,
+    error_responses,
     notifications,
     violations,
     slow,
+    latency,
   }
 }
 
@@ -326,55 +382,61 @@ pub fn severity_counts(report : Report) -> (Int32, Int32) {
 }
 
 ///|
+/// CI gate failure policy.
+#derive(Eq)
+pub(all) enum FailOn {
+  /// Fail on any violation (error or warning).
+  Any
+  /// Fail only when error-severity violations exist; warnings pass.
+  ErrorsOnly
+}
+
+///|
+/// Process exit code for CI gates under a chosen failure policy.
+pub fn exit_code_with(report : Report, policy : FailOn) -> Int32 {
+  match policy {
+    Any => if report.violations.length() > 0 { 1 } else { 0 }
+    ErrorsOnly => {
+      let (errors, _) = severity_counts(report)
+      if errors > 0 {
+        1
+      } else {
+        0
+      }
+    }
+  }
+}
+
+///|
 /// Process exit code for CI gates: 0 when clean, 1 when any
 /// violation exists.
 pub fn exit_code(report : Report) -> Int32 {
-  if report.violations.length() > 0 {
-    1
-  } else {
-    0
-  }
+  exit_code_with(report, Any)
 }
 
 ///|
 /// Violation counts grouped by kind, sorted by count descending
 /// then kind name, for report summaries.
 pub fn kind_counts(report : Report) -> Array[(String, Int32)] {
-  let kinds : Array[String] = []
-  let counts : Array[Int32] = []
+  let counts : Map[String, Int32] = Map([])
   for v in report.violations {
-    let mut at = -1
-    for i = 0; i < kinds.length(); i = i + 1 {
-      if kinds[i] == v.kind {
-        at = i
-      }
-    }
-    if at < 0 {
-      kinds.push(v.kind)
-      counts.push(0)
-      at = kinds.length() - 1
-    }
-    counts[at] = counts[at] + 1
-  }
-  for i = 1; i < kinds.length(); i = i + 1 {
-    let mut j = i
-    while j > 0 &&
-          (
-            counts[j] > counts[j - 1] ||
-            (counts[j] == counts[j - 1] && kinds[j] < kinds[j - 1])
-          ) {
-      let tk = kinds[j]
-      kinds[j] = kinds[j - 1]
-      kinds[j - 1] = tk
-      let tc = counts[j]
-      counts[j] = counts[j - 1]
-      counts[j - 1] = tc
-      j = j - 1
-    }
+    let cur = counts.get(v.kind).unwrap_or(0)
+    counts.set(v.kind, cur + 1)
   }
   let out : Array[(String, Int32)] = []
-  for i = 0; i < kinds.length(); i = i + 1 {
-    out.push((kinds[i], counts[i]))
-  }
+  counts.each(fn(k, c) { out.push((k, c)) })
+  out.sort_by(fn(a, b) {
+    if a.1 > b.1 {
+      -1
+    } else if a.1 < b.1 {
+      1
+    } else if a.0 < b.0 {
+      -1
+    } else if a.0 > b.0 {
+      1
+    } else {
+      0
+    }
+  })
   out
 }

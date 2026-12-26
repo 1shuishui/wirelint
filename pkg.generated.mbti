@@ -1,0 +1,180 @@
+// Generated file, DON'T EDIT IT
+package "1shuishui/wirelint"
+
+// Values
+pub fn analyze(Array[Frame], Config, RuleSet) -> Report
+
+pub fn analyze_jsonl(String, String, Config) -> (Report, Array[ParseIssue], Array[String])
+
+pub fn apply_rules(Array[Frame], RuleSet) -> Array[Violation]
+
+pub fn classify(Value) -> Array[RpcMessage]
+
+pub fn compare_values(Value, Value) -> Int32
+
+pub fn default_config() -> Config
+
+pub fn doc(Array[(String, Value)]) -> Value
+
+pub fn empty_latency_stats() -> LatencyStats
+
+pub fn empty_rules() -> RuleSet
+
+pub fn exit_code(Report) -> Int32
+
+pub fn exit_code_with(Report, FailOn) -> Int32
+
+pub fn kind_counts(Report) -> Array[(String, Int32)]
+
+pub fn parse_iso8601_ms(String) -> Double?
+
+pub fn parse_json(String) -> Value?
+
+pub fn parse_jsonl(String) -> (Array[Frame], Array[ParseIssue])
+
+pub fn parse_rules(String) -> (RuleSet, Array[String])
+
+pub fn report_to_json(Report) -> String
+
+pub fn report_to_markdown(Report) -> String
+
+pub fn report_to_text(Report) -> String
+
+pub fn severity_counts(Report) -> (Int32, Int32)
+
+pub fn severity_of(String) -> String
+
+pub fn split_path(String) -> Array[String]
+
+pub fn values_equal(Value, Value) -> Bool
+
+// Errors
+
+// Types and methods
+pub(all) struct Config {
+  timeout_ms : Double
+  heartbeat_methods : Array[String]
+  heartbeat_gap_ms : Double
+  slow_top_n : Int32
+}
+
+#derive(Eq)
+pub(all) enum Dir {
+  In
+  Out
+}
+pub fn Dir::name(Self) -> String
+pub fn Dir::opposite(Self) -> Self
+
+#derive(Eq)
+pub(all) enum FailOn {
+  Any
+  ErrorsOnly
+}
+
+#derive(Eq)
+pub(all) enum FieldOp {
+  Exists
+  Eq
+  Ne
+}
+
+pub(all) struct Frame {
+  index : Int32
+  ts_ms : Double
+  dir : Dir
+  payload : Value
+  raw : String
+}
+
+pub(all) struct LatencyStats {
+  count : Int32
+  min_ms : Double
+  avg_ms : Double
+  p50_ms : Double
+  p95_ms : Double
+  p99_ms : Double
+  max_ms : Double
+}
+
+pub(all) struct ParseIssue {
+  line : Int32
+  message : String
+}
+
+pub(all) struct Report {
+  frames : Int32
+  requests : Int32
+  responses : Int32
+  error_responses : Int32
+  notifications : Int32
+  violations : Array[Violation]
+  slow : Array[SlowCall]
+  latency : LatencyStats
+}
+
+#derive(Eq)
+pub(all) enum RpcKind {
+  Request
+  Response
+  Notification
+  Invalid
+}
+
+pub(all) struct RpcMessage {
+  kind : RpcKind
+  id : String
+  method_name : String
+  is_error : Bool
+}
+
+pub(all) enum Rule {
+  RequireBefore(String, String, String)
+  RequireOkBefore(String, String, String)
+  Transition(String, String, String, String)
+  ResponseOkTransition(String, String, String, String)
+  ResponseErrorTransition(String, String, String, String)
+  ForbidInState(String, String, String)
+  SeqMonotonic(String, String, String)
+  MaxGap(String, Double, String)
+  ExpectField(String, String, FieldOp, Value, String)
+}
+
+pub(all) struct RuleSet {
+  initial_state : String
+  rules : Array[Rule]
+}
+
+pub(all) struct SlowCall {
+  id : String
+  method_name : String
+  frame : Int32
+  latency_ms : Double
+}
+
+pub(all) enum Value {
+  Null
+  Bool(Bool)
+  Int(Int32)
+  Double(Double)
+  Str(String)
+  Arr(Array[Value])
+  Doc(Array[(String, Value)])
+}
+pub fn Value::as_double(Self) -> Double?
+pub fn Value::get_field(Self, String) -> Self?
+pub fn Value::get_path(Self, String) -> Self?
+pub fn Value::set_path(Self, String, Self) -> Self
+pub fn Value::to_json(Self) -> String
+pub fn Value::unset_path(Self, String) -> Self
+
+pub(all) struct Violation {
+  kind : String
+  frame : Int32
+  ts_ms : Double
+  detail : String
+}
+
+// Type aliases
+
+// Traits
