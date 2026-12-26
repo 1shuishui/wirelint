@@ -335,3 +335,46 @@ pub fn exit_code(report : Report) -> Int32 {
     0
   }
 }
+
+///|
+/// Violation counts grouped by kind, sorted by count descending
+/// then kind name, for report summaries.
+pub fn kind_counts(report : Report) -> Array[(String, Int32)] {
+  let kinds : Array[String] = []
+  let counts : Array[Int32] = []
+  for v in report.violations {
+    let mut at = -1
+    for i = 0; i < kinds.length(); i = i + 1 {
+      if kinds[i] == v.kind {
+        at = i
+      }
+    }
+    if at < 0 {
+      kinds.push(v.kind)
+      counts.push(0)
+      at = kinds.length() - 1
+    }
+    counts[at] = counts[at] + 1
+  }
+  for i = 1; i < kinds.length(); i = i + 1 {
+    let mut j = i
+    while j > 0 &&
+          (
+            counts[j] > counts[j - 1] ||
+            (counts[j] == counts[j - 1] && kinds[j] < kinds[j - 1])
+          ) {
+      let tk = kinds[j]
+      kinds[j] = kinds[j - 1]
+      kinds[j - 1] = tk
+      let tc = counts[j]
+      counts[j] = counts[j - 1]
+      counts[j - 1] = tc
+      j = j - 1
+    }
+  }
+  let out : Array[(String, Int32)] = []
+  for i = 0; i < kinds.length(); i = i + 1 {
+    out.push((kinds[i], counts[i]))
+  }
+  out
+}

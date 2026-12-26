@@ -359,3 +359,28 @@ test "max_gap rule catches stalled push stream" {
   )
   debug_inspect(bad.length(), content="1")
 }
+
+///|
+test "kind counts aggregate violations" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"a"}}
+    #|{"ts":10,"dir":"out","payload":{"id":2,"method":"b"}}
+    #|{"ts":20,"dir":"in","payload":{"id":9,"result":true}}
+  let (report, _, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+  )
+  let counts = @wirelint.kind_counts(report)
+  debug_inspect(counts.length(), content="2")
+  debug_inspect(counts[0].0, content="\"orphan_request\"")
+  debug_inspect(counts[0].1, content="2")
+  debug_inspect(
+    @wirelint.report_to_text(report).contains("orphan_request=2"),
+    content="true",
+  )
+  debug_inspect(
+    @wirelint.report_to_markdown(report).contains("orphan_request x2"),
+    content="true",
+  )
+}

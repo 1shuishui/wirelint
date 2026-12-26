@@ -24,6 +24,12 @@ pub fn report_to_text(report : Report) -> String {
     "\n"
   if report.violations.length() == 0 {
     out = out + "no violations\n"
+  } else {
+    out = out + "by kind:"
+    for pair in kind_counts(report) {
+      out = out + " " + pair.0 + "=" + pair.1.to_string()
+    }
+    out = out + "\n"
   }
   for v in report.violations {
     out = out +
@@ -122,6 +128,11 @@ pub fn report_to_markdown(report : Report) -> String {
   if report.violations.length() == 0 {
     out = out + "No violations. Session is clean.\n"
   } else {
+    out = out + "By kind:"
+    for pair in kind_counts(report) {
+      out = out + " " + pair.0 + " x" + pair.1.to_string() + ";"
+    }
+    out = out + "\n\n"
     out = out + "| Severity | Frame | Time (ms) | Kind | Detail |\n"
     out = out + "| --- | ---: | ---: | --- | --- |\n"
     for v in report.violations {
