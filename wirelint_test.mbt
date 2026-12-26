@@ -332,3 +332,30 @@ test "iso8601 timestamps in real logs" {
   debug_inspect(report.violations.length(), content="1")
   debug_inspect(report.violations[0].kind, content="\"timeout\"")
 }
+
+///|
+test "max_gap rule catches stalled push stream" {
+  let log =
+    #|{"ts":0,"dir":"in","payload":{"method":"tick","params":{"seq":1}}}
+    #|{"ts":1000,"dir":"in","payload":{"method":"tick","params":{"seq":2}}}
+    #|{"ts":9000,"dir":"in","payload":{"method":"tick","params":{"seq":3}}}
+  let (report, _, errors) = @wirelint.analyze_jsonl(
+    log,
+    "max_gap tick 5000 dir=in",
+    @wirelint.default_config(),
+  )
+  debug_inspect(errors.length(), content="0")
+  debug_inspect(report.violations.length(), content="1")
+  debug_inspect(report.violations[0].kind, content="\"max_gap_exceeded\"")
+  debug_inspect(report.violations[0].frame, content="3")
+  debug_inspect(
+    @wirelint.severity_of("max_gap_exceeded"),
+    content="\"warning\"",
+  )
+  let (_, _, bad) = @wirelint.analyze_jsonl(
+    log,
+    "max_gap tick",
+    @wirelint.default_config(),
+  )
+  debug_inspect(bad.length(), content="1")
+}

@@ -8,6 +8,7 @@
 ///   on subscribe dir=out from authed to streaming
 ///   forbid trade.place in connected
 ///   seq params.seq monotonic dir=in reset_on reconnect
+///   max_gap tick 5000 dir=in
 ///
 /// - require A before B: B (or any method for *) may not appear
 ///   before A has been seen. A itself is exempt.
@@ -15,6 +16,10 @@
 ///   for M but none matches the current state, the frame is an
 ///   illegal transition. `from *` matches any state.
 /// - forbid M in S: M may not appear while in state S.
+/// - max_gap METHOD MS: consecutive METHOD frames (in the given
+///   direction) may not be more than MS apart; catches stalled
+///   push streams and custom heartbeats the built-in check
+///   does not know about.
 /// - seq PATH monotonic: numeric field at PATH (dotted, inside
 ///   the payload) must increase by exactly 1 per frame in the
 ///   given direction; gaps, duplicates and regressions are
@@ -28,6 +33,7 @@ pub(all) enum Rule {
   Transition(String, String, String, String)
   ForbidInState(String, String, String)
   SeqMonotonic(String, String, String)
+  MaxGap(String, Double, String)
 }
 
 ///|
@@ -143,6 +149,20 @@ pub fn parse_rules(text : String) -> (RuleSet, Array[String]) {
           bad("expected: seq <path> monotonic [dir=in|out] [reset_on <method>]")
         }
       }
+      "max_gap" => {
+        let ms = if w.length() >= 3 {
+          parse_json(w[2])
+          .map(fn(v) { v.as_double().unwrap_or(-1.0) })
+          .unwrap_or(-1.0)
+        } else {
+          -1.0
+        }
+        if w.length() >= 3 && ms > 0.0 {
+          rules.push(MaxGap(w[1], ms, dir_option(w)))
+        } else {
+          bad("expected: max_gap <method> <ms> [dir=in|out]")
+        }
+      }
       other => bad("unknown rule \"" + other + "\"")
     }
   }
@@ -170,8 +190,10 @@ pub fn apply_rules(
   let seen_methods : Array[String] = []
   // seq baselines: (rule index, last value); -1e18 = unset
   let seq_last : Array[Double] = []
+  let gap_last_ts : Array[Double] = []
   for _ in ruleset.rules {
     seq_last.push(-1.0e18)
+    gap_last_ts.push(-1.0e18)
   }
   for frame in frames {
     let messages = classify(frame.payload)
@@ -211,6 +233,25 @@ pub fn apply_rules(
                 state +
                 "\"",
               })
+            }
+          MaxGap(gap_method, max_ms, rule_dir) =>
+            if dir_matches(rule_dir, frame.dir) && msg.method_name == gap_method {
+              let last = gap_last_ts[ri]
+              if last > -1.0e17 && frame.ts_ms - last > max_ms {
+                violations.push({
+                  kind: "max_gap_exceeded",
+                  frame: frame.index,
+                  ts_ms: frame.ts_ms,
+                  detail: "method \"" +
+                  gap_method +
+                  "\" gap " +
+                  (frame.ts_ms - last).to_string() +
+                  " ms exceeds max_gap " +
+                  max_ms.to_string() +
+                  " ms",
+                })
+              }
+              gap_last_ts[ri] = frame.ts_ms
             }
           Transition(_, _, _, _) => ()
           SeqMonotonic(_, _, reset_on) =>

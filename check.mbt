@@ -304,7 +304,8 @@ pub fn severity_of(kind : String) -> String {
     | "timestamp_regression"
     | "seq_gap"
     | "seq_duplicate"
-    | "seq_regression" => "warning"
+    | "seq_regression"
+    | "max_gap_exceeded" => "warning"
     _ => "error"
   }
 }
