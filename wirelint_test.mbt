@@ -304,3 +304,31 @@ test "property: fully answered streams have no orphans" {
     debug_inspect(@wirelint.exit_code(report), content="0")
   }
 }
+
+///|
+test "iso8601 timestamps in real logs" {
+  // 2026-01-01T00:00:00Z == 1767225600000 epoch ms
+  debug_inspect(
+    @wirelint.parse_iso8601_ms("2026-01-01T00:00:00Z").unwrap(),
+    content="1767225600000",
+  )
+  debug_inspect(
+    @wirelint.parse_iso8601_ms("2026-01-01T08:00:00.500+08:00").unwrap(),
+    content="1767225600500",
+  )
+  debug_inspect(
+    @wirelint.parse_iso8601_ms("not a date") is None,
+    content="true",
+  )
+  let log =
+    #|{"timestamp":"2026-01-01T00:00:00Z","dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"timestamp":"2026-01-01T00:00:09Z","dir":"in","payload":{"id":1,"result":true}}
+  let (report, _, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+  )
+  // 9s latency exceeds the 5s default timeout
+  debug_inspect(report.violations.length(), content="1")
+  debug_inspect(report.violations[0].kind, content="\"timeout\"")
+}

@@ -125,7 +125,15 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
           Some(v) =>
             match v.as_double() {
               Some(d) => d
-              None => 0.0
+              None =>
+                match v {
+                  Str(s) =>
+                    match parse_iso8601_ms(s) {
+                      Some(d) => d
+                      None => 0.0
+                    }
+                  _ => 0.0
+                }
             }
           None => 0.0
         }
@@ -163,4 +171,94 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
     }
   }
   (frames, issues)
+}
+
+///|
+fn digits_to_int(chars : Array[Char], start : Int32, len : Int32) -> Int32? {
+  let mut value = 0
+  for i = 0; i < len; i = i + 1 {
+    let c = chars[start + i]
+    if c < '0' || c > '9' {
+      return None
+    }
+    value = value * 10 + (c.to_int() - '0'.to_int())
+  }
+  Some(value)
+}
+
+///|
+/// Parse an ISO-8601 timestamp ("2026-12-25T08:00:00.123Z" or
+/// with a +HH:MM offset) to epoch milliseconds. Many real log
+/// exporters emit ISO strings instead of epoch numbers.
+pub fn parse_iso8601_ms(text : String) -> Double? {
+  let chars = text.to_array()
+  if chars.length() < 19 ||
+    chars[4] != '-' ||
+    chars[7] != '-' ||
+    (chars[10] != 'T' && chars[10] != ' ') ||
+    chars[13] != ':' ||
+    chars[16] != ':' {
+    return None
+  }
+  let year = digits_to_int(chars, 0, 4).unwrap_or(-1)
+  let month = digits_to_int(chars, 5, 2).unwrap_or(-1)
+  let day = digits_to_int(chars, 8, 2).unwrap_or(-1)
+  let hour = digits_to_int(chars, 11, 2).unwrap_or(-1)
+  let minute = digits_to_int(chars, 14, 2).unwrap_or(-1)
+  let second = digits_to_int(chars, 17, 2).unwrap_or(-1)
+  if year < 0 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 60 {
+    return None
+  }
+  let mut idx = 19
+  let mut frac_ms = 0
+  if idx < chars.length() && chars[idx] == '.' {
+    idx = idx + 1
+    let mut scale = 100
+    while idx < chars.length() && chars[idx] >= '0' && chars[idx] <= '9' {
+      if scale > 0 {
+        frac_ms = frac_ms + (chars[idx].to_int() - '0'.to_int()) * scale
+        scale = scale / 10
+      }
+      idx = idx + 1
+    }
+  }
+  let mut offset_min = 0
+  if idx < chars.length() && chars[idx] != 'Z' && chars[idx] != 'z' {
+    if (chars[idx] == '+' || chars[idx] == '-') &&
+      idx + 5 < chars.length() + 1 &&
+      idx + 6 <= chars.length() {
+      let sign = if chars[idx] == '-' { -1 } else { 1 }
+      let oh = digits_to_int(chars, idx + 1, 2).unwrap_or(-1)
+      let om = if chars[idx + 3] == ':' {
+        digits_to_int(chars, idx + 4, 2).unwrap_or(-1)
+      } else {
+        digits_to_int(chars, idx + 3, 2).unwrap_or(-1)
+      }
+      offset_min = sign * (oh * 60 + om)
+    } else {
+      return None
+    }
+  }
+  // days-from-civil (Howard Hinnant's algorithm)
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = (if y >= 0 { y } else { y - 399 }) / 400
+  let yoe = y - era * 400
+  let mp = if month > 2 { month - 3 } else { month + 9 }
+  let doy = (153 * mp + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  let days = era * 146097 + doe - 719468
+  let local_ms = (
+      (days.to_double() * 24.0 + hour.to_double()) * 60.0 + minute.to_double()
+    ) *
+    60000.0 +
+    second.to_double() * 1000.0 +
+    frac_ms.to_double()
+  Some(local_ms - offset_min.to_double() * 60000.0)
 }
