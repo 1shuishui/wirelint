@@ -14,7 +14,7 @@ One JSON object per line (JSONL):
 {"ts": 1735689600123, "dir": "out", "payload": {"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {}}}
 ```
 
-Aliases: `ts`/`timestamp`/`time`, `dir`/`direction` (`in`/`out`, `send`/`recv`, `client`/`server`), `payload`/`data`/`message` (object, or a JSON string holding the frame body). Without a payload field the whole line is the frame. Malformed lines become parse issues instead of aborting analysis. See `samples/session.jsonl`.
+Aliases: `ts`/`timestamp`/`time` (epoch ms number or ISO-8601 string), `dir`/`direction` (`in`/`out`, `send`/`recv`, `client`/`server`), `payload`/`data`/`message` (object, or a JSON string holding the frame body). Without a payload field the whole line is the frame. Malformed lines become parse issues instead of aborting analysis. See `samples/session.jsonl`.
 
 ## Checks
 
@@ -34,12 +34,14 @@ on auth dir=out from connected to authed
 on subscribe dir=out from authed to streaming
 forbid trade.place in connected
 seq params.seq monotonic dir=in reset_on reconnect
+max_gap tick 5000 dir=in
 ```
 
 - `require A before B` — B (or any method `*`) must not appear before A
 - `on M from S to T` — transitions; a covered method in a non-matching state is `illegal_transition`
 - `forbid M in S` — M banned while in state S
 - `seq PATH monotonic` — numeric payload field must increase by exactly 1; gaps/duplicates/regressions reported separately; `reset_on M` clears the baseline on reconnect-style methods
+- `max_gap METHOD MS` — consecutive METHOD frames may not be more than MS apart; catches stalled push streams and custom heartbeats (warning)
 - `dir=in|out` scopes a rule to one direction
 
 ## Usage

@@ -14,7 +14,7 @@ WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消�
 {"ts": 1735689600123, "dir": "out", "payload": {"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {}}}
 ```
 
-字段别名：`ts`/`timestamp`/`time`，`dir`/`direction`（`in`/`out`、`send`/`recv`、`client`/`server`），`payload`/`data`/`message`（可以是对象，也可以是装着帧体的 JSON 字符串）。没有 payload 字段时整行即帧体。坏行不会中断分析，会作为 parse issue 单独报告。样例见 `samples/session.jsonl`。
+字段别名：`ts`/`timestamp`/`time`（数字 epoch 毫秒或 ISO-8601 字符串，如 `2026-01-01T08:00:00.500+08:00`），`dir`/`direction`（`in`/`out`、`send`/`recv`、`client`/`server`），`payload`/`data`/`message`（可以是对象，也可以是装着帧体的 JSON 字符串）。没有 payload 字段时整行即帧体。坏行不会中断分析，会作为 parse issue 单独报告。样例见 `samples/session.jsonl`。
 
 ## 检查项
 
@@ -35,12 +35,14 @@ on auth dir=out from connected to authed
 on subscribe dir=out from authed to streaming
 forbid trade.place in connected
 seq params.seq monotonic dir=in reset_on reconnect
+max_gap tick 5000 dir=in
 ```
 
 - `require A before B`：B（或任意方法 `*`）不得在 A 出现之前发送（未鉴权先发业务帧）
 - `on M from S to T`：状态转移；M 有转移规则但当前状态不匹配即 `illegal_transition`
 - `forbid M in S`：状态 S 下禁止 M
 - `seq 路径 monotonic`：载荷中数值字段须逐帧 +1，跳号/重复/倒退分别报告；`reset_on M` 在重连类方法出现时重置基线
+- `max_gap 方法 毫秒`：该方法相邻帧间隔不得超过上限，抓推送流停滞与自定义心跳（warning 级）
 - `dir=in|out` 限定方向，省略为双向
 
 ## 用法
