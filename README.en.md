@@ -1,6 +1,25 @@
 # WireLint
 
-Offline WebSocket / JSON-RPC message-stream violation checker. Feed it an exported message log (JSONL) and it reports protocol violations pinned to exact frame numbers along the timeline. Pure MoonBit, zero third-party dependencies, runs on wasm/js/native: drag a log into a web page for offline diagnosis, or gate CI with the same code.
+Offline WebSocket / JSON-RPC message-stream violation checker. Feed it an exported message log (JSONL) and it reports protocol violations pinned to exact frame numbers along the timeline. Pure MoonBit, zero third-party dependencies, runs on wasm/js/native: drag a log into a web page for offline diagnosis, or gate CI with the native CLI.
+
+- **Offline Web Workbench (GitHub Pages)**: [https://1shuishui.github.io/wirelint/](https://1shuishui.github.io/wirelint/)
+- **Package Registry (mooncakes.io)**: [1shuishui/wirelint](https://mooncakes.io/docs/1shuishui/wirelint)
+
+## Installation
+
+Add the library to an existing MoonBit module:
+
+```bash
+moon add 1shuishui/wirelint
+```
+
+Or build the standalone native CLI from source:
+
+```bash
+git clone https://github.com/1shuishui/wirelint.git
+cd wirelint
+moon build --target native --release cmd/main
+```
 
 ## Problem
 
@@ -50,9 +69,25 @@ max_gap tick 5000 dir=in
 - `expect M PATH (exists | == JSON | != JSON)` — payload field assertion on matching method frames (`field_assertion_failed`)
 - `seq PATH monotonic` — numeric payload field must increase by exactly 1 (works inside batch frames); gaps/duplicates/regressions reported separately; `reset_on M` clears the baseline on reconnect-style methods
 - `max_gap METHOD MS` — consecutive METHOD frames may not be more than MS apart; catches stalled push streams and custom heartbeats (warning)
-- `dir=in|out` scopes a rule to one direction (invalid `dir=` options report parse errors)
+- `dir=in|out` scopes a rule to one direction (invalid or duplicate `dir=` options report parse errors)
 
-## Usage
+## CLI Usage
+
+```bash
+# Audit a local JSONL capture with state-machine rules (exits 1 on violations)
+moon run cmd/main -- samples/session.jsonl --rules samples/rules.txt
+
+# Render Markdown incident summary and fail CI only on error-severity violations
+moon run cmd/main -- samples/session.jsonl -r samples/rules.txt -f markdown --fail-on errors
+
+# Pipe from stdin and emit structured JSON
+cat samples/session.jsonl | moon run cmd/main -- - --format json --fail-on never
+
+# Zero-argument built-in demo
+moon run cmd/main
+```
+
+## Library Usage
 
 ```moonbit
 let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
@@ -68,7 +103,7 @@ let json = @wirelint.report_to_json(report) // includes severity & latency stats
 // @env.exit(@wirelint.exit_code_with(report, @wirelint.FailOn::ErrorsOnly))
 ```
 
-Demo: `moon run cmd/main` (non-zero exit when violations exist). Scenarios: `moon run examples/scenarios` (CI gate, custom thresholds, response-triggered rules, JSON report).
+Scenarios: `moon run examples/scenarios` (CI gate, custom thresholds, response-triggered rules, JSON report).
 
 ## Relation to neighboring packages
 
@@ -78,8 +113,8 @@ JSON-RPC runtimes (e.g. moonjrpc) handle sending/receiving; WireLint does no tra
 
 An interactive offline diagnostic workbench compiled directly from the MoonBit engine lives in `web/` (see `docs/web-host.md`):
 
+- **Live online demo**: [https://1shuishui.github.io/wirelint/](https://1shuishui.github.io/wirelint/) (100% browser-local execution, zero data uploaded)
 - **Zero-server offline demo**: double-click `web/standalone.html` in any browser — includes 4 built-in presets (trading incident, auth failure & recovery, clean session, 2000-frame stress test), drag-and-drop `.jsonl` loading, live rule DSL editing, click-to-highlight frame navigation, `Any`/`ErrorsOnly` CI gate toggle, and Markdown/JSON export.
-- **Static hosting / GitHub Pages**: serve the `web/` directory directly.
 - **Rebuild from MoonBit source**:
 
 ```bash
@@ -89,9 +124,9 @@ An interactive offline diagnostic workbench compiled directly from the MoonBit e
 ## Development
 
 ```bash
-moon check
-moon test
-moon run cmd/main
+moon check --deny-warn
+moon test --target all
+moon build --target native --release cmd/main
 ./scripts/build-web.sh
 ```
 

@@ -1,13 +1,51 @@
 name: CI
-on: [push, pull_request]
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
 jobs:
-  check:
+  check-build-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Install MoonBit
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-      - run: moon check
-      - run: moon test
+
+      - name: MoonBit version
+        run: |
+          moon version --all
+
+      - name: Check (deny warnings)
+        run: |
+          moon check --target all --deny-warn
+
+      - name: Format check
+        run: |
+          moon fmt
+          git diff --exit-code
+
+      - name: Build (native CLI, wasm, js web bundle)
+        run: |
+          moon build --target native --release cmd/main
+          moon build --target wasm
+          bash scripts/build-web.sh
+
+      - name: Test (all targets)
+        run: |
+          moon test --target all
+
+      - name: Test (release mode)
+        run: |
+          moon test --target native --release
+          moon test --target wasm --release
+
+      - name: Smoke test CLI on sample session
+        run: |
+          moon run cmd/main -- samples/session.jsonl --rules samples/rules.txt --format markdown --fail-on never
+          moon run examples/scenarios

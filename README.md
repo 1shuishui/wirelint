@@ -1,6 +1,25 @@
 # WireLint
 
-WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消息日志（JSONL），离线诊断协议违约，报告按时间轴定位到具体帧号。纯 MoonBit、零第三方依赖，可跑在 wasm/js/native：WASM 版可把日志拖进网页离线诊断，同一套代码也能进 CI 做门禁。
+WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消息日志（JSONL），离线诊断协议违约，报告按时间轴定位到具体帧号。纯 MoonBit、零第三方依赖，可跑在 wasm/js/native：浏览器版可把日志拖进网页离线诊断，同一套代码也能通过原生 CLI 进 CI 做门禁。
+
+- **在线离线诊断工作台（GitHub Pages）**：[https://1shuishui.github.io/wirelint/](https://1shuishui.github.io/wirelint/)
+- **包仓库（mooncakes.io）**：[1shuishui/wirelint](https://mooncakes.io/docs/1shuishui/wirelint)
+
+## 安装
+
+作为 MoonBit 库安装：
+
+```bash
+moon add 1shuishui/wirelint
+```
+
+或从源码构建独立原生 CLI：
+
+```bash
+git clone https://github.com/1shuishui/wirelint.git
+cd wirelint
+moon build --target native --release cmd/main
+```
 
 ## 解决什么问题
 
@@ -51,9 +70,25 @@ max_gap tick 5000 dir=in
 - `expect M 路径 (exists | == JSON值 | != JSON值)`：对匹配方法帧做载荷字段断言（违约类型 `field_assertion_failed`）
 - `seq 路径 monotonic`：载荷中数值字段须逐帧 +1（支持 batch 批量帧），跳号/重复/倒退分别报告；`reset_on M` 在重连类方法出现时重置基线
 - `max_gap 方法 毫秒`：该方法相邻帧间隔不得超过上限，抓推送流停滞与自定义心跳（warning 级）
-- `dir=in|out` 限定方向，省略为双向（无效 `dir=` 选项会报规则解析错误）
+- `dir=in|out` 限定方向，省略为双向（无效或重复 `dir=` 选项会报规则解析错误）
 
-## 用法
+## 命令行 CLI 用法
+
+```bash
+# 校验本地 JSONL 日志与规则文件（有违约退出码 1）
+moon run cmd/main -- samples/session.jsonl --rules samples/rules.txt
+
+# 输出 Markdown 事故报告，CI 门禁仅在 error 级违约时失败（放行 warning）
+moon run cmd/main -- samples/session.jsonl -r samples/rules.txt -f markdown --fail-on errors
+
+# 从标准输入管道读取并输出 JSON 报告
+cat samples/session.jsonl | moon run cmd/main -- - --format json --fail-on never
+
+# 无参数运行内置样例演示
+moon run cmd/main
+```
+
+## 库 API 用法
 
 ```moonbit
 let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
@@ -69,17 +104,17 @@ let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 与 
 // @env.exit(@wirelint.exit_code_with(report, @wirelint.FailOn::ErrorsOnly))
 ```
 
-演示：`moon run cmd/main`（内嵌样例会话，有违规时退出码非零）；场景示例：`moon run examples/scenarios`（CI 门禁、自定义阈值、响应触发规则、JSON 报告）。
+场景示例：`moon run examples/scenarios`（CI 门禁、自定义阈值、响应触发规则、JSON 报告）。
 
 样例会话的报告节选：
 
 ```
-[frame 1 @ 0 ms] require_before: method "trade.place" sent before required "auth"
-[frame 9 @ 500 ms] seq_gap: params.seq jumped 102 -> 105 (missing 2)
-[frame 12 @ 9000 ms] timeout: request id 4 (order.query, frame 11) took 8300 ms > 5000 ms
-[frame 13 @ 9100 ms] duplicate_response: duplicate response for id 4
-[frame 14 @ 9200 ms] orphan_request: request id 5 (order.cancel, out) never got a response
-[frame 15 @ 60000 ms] heartbeat_gap: heartbeat "ping" (out) gap 59400 ms since frame 10 > 30000 ms
+[frame 1 @ 0 ms] error require_before: method "trade.place" sent before required "auth"
+[frame 9 @ 500 ms] warning seq_gap: params.seq jumped 102 -> 105 (missing 2)
+[frame 12 @ 9000 ms] warning timeout: request id 4 (order.query, frame 11) took 8300 ms > 5000 ms
+[frame 13 @ 9100 ms] error duplicate_response: duplicate response for id 4
+[frame 14 @ 9200 ms] error orphan_request: request id 5 (order.cancel, out) never got a response
+[frame 15 @ 60000 ms] warning heartbeat_gap: heartbeat "ping" (out) gap 59400 ms since frame 10 > 30000 ms
 ```
 
 ## 与生态相邻包的区别
@@ -91,8 +126,8 @@ let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 与 
 
 仓库自带由真实 MoonBit 引擎编译驱动的离线诊断网页（`web/`，详见 [docs/web-host.md](docs/web-host.md)）：
 
+- **在线体验**：[https://1shuishui.github.io/wirelint/](https://1shuishui.github.io/wirelint/)（日志 100% 本地浏览器计算，不上传服务器）
 - **单文件离线演示**：直接用浏览器双击打开 `web/standalone.html`（无需联网、无需本地服务器），内置 4 个典型演示场景（交易会话事故、鉴权失败与恢复、洁净通过会话、2000 帧压测），支持拖拽 `.jsonl` 日志、在线改规则 DSL、点击违约定位高亮原帧、切换 CI 门禁策略（`Any` / `ErrorsOnly`）以及一键导出 Markdown / JSON 报告。
-- **静态部署 / GitHub Pages**：直接托管 `web/` 目录即可。
 - **从 MoonBit 源码重新构建**：
 
 ```bash
@@ -102,9 +137,9 @@ let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 与 
 ## 开发
 
 ```bash
-moon check
-moon test
-moon run cmd/main
+moon check --deny-warn
+moon test --target all
+moon build --target native --release cmd/main
 ./scripts/build-web.sh
 ```
 

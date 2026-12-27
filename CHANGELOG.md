@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
+- Full-featured native CLI (`cmd/main`) supporting file / stdin (`-`)
+  input, `--rules`, `--format text|markdown|json`, `--output`,
+  `--timeout`, `--hb-gap`, `--hb-methods`, `--slow-top`,
+  `--fail-on any|errors|never`, `--strict-input`, and zero-arg demo.
+- Offline interactive Web Workbench (`web/`, `web/standalone.html`)
+  compiled directly from MoonBit via `web/bridge/` + `scripts/build-web.sh`,
+  with GitHub Pages auto-deploy workflow.
 - Error/warning severity grading with per-report aggregation
   (text, JSON, and Markdown reports) and graded CI gate
   (`FailOn::Any` / `FailOn::ErrorsOnly` via `exit_code_with`).
@@ -11,16 +18,16 @@
 - Response-triggered state-machine rules (`on_ok`, `on_error`,
   `require_ok`), payload field assertions (`expect ... exists|==|!=`),
   prefix method wildcards (`trade.*`), comma-separated state lists,
-  batch-aware `seq` checks, and strict `dir=` validation.
-- RFC 8259 JSON parser/encoder hardening (large epoch timestamps
-  without `Int32` overflow, `\uXXXX` surrogate pairs, control-char
-  escaping, strict key/number validation), ISO-8601 compact offset
-  & invalid timestamp diagnostics, JSON-RPC 2.0 invalid batch/response
-  checks, and Markdown table cell escaping.
+  batch-aware `seq` checks, and strict rule arity & `dir=` validation.
+- RFC 8259 JSON parser/encoder hardening (large epoch timestamps,
+  subnormals, `DBL_MAX`, `\uXXXX` surrogate pairs, nesting depth guard),
+  auto-scaled epoch-seconds timestamps, Gregorian leap-year ISO-8601
+  validation, UTF-8 BOM stripping, JSON-RPC 2.0 `id: null` / invalid
+  batch/response checks, and Markdown table cell escaping.
 - O(n) Map-based request/heartbeat/rule tracking, O(n log n) sorting,
   and `StringBuilder` rendering for large message logs.
-- Markdown incident summary report (`report_to_markdown`).
-- QuickCheck-style property tests and 2000-frame scale tests.
+- Executable `README.mbt.md` doc tests, QuickCheck-style property tests,
+  adversarial fuzz tests, and 10k/20k-frame scale tests.
 
 ## 0.1.0
 

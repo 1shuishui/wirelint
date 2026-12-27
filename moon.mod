@@ -1,8 +1,8 @@
 name = "1shuishui/wirelint"
 
-version = "0.1.0"
+version = "0.2.0"
 
-readme = "README.md"
+readme = "README.mbt.md"
 
 repository = "https://github.com/1shuishui/wirelint"
 
@@ -17,6 +17,6 @@ keywords = [
   "diagnostics",
 ]
 
-preferred_target = "wasm"
+preferred_target = "native"
 
-description = "WireLint: offline WebSocket / JSON-RPC message-stream violation checker with state-machine rules, frame-precise reports, wasm/js/native."
+description = "WireLint: zero-dependency WebSocket / JSON-RPC message-stream protocol violation checker with state-machine DSL, latency percentiles, CLI, and offline web workbench."

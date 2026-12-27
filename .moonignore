@@ -1,0 +1,9 @@
+.DS_Store
+_build/
+target/
+.mooncakes/
+.moonagent/
+
+# Exclude GitHub Pages web workbench bundle and build scripts from mooncakes.io package
+web/
+scripts/

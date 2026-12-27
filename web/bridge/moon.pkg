@@ -2,6 +2,8 @@ import {
   "1shuishui/wirelint" @lib,
 }
 
+supported_targets = "js"
+
 pkgtype(kind: "foreign_library")
 
 options(

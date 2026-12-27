@@ -1,6 +1,13 @@
 import {
   "1shuishui/wirelint" @lib,
+  "moonbitlang/core/argparse",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
+  "moonbitlang/core/string",
 }
+
+supported_targets = "native"
 
 pkgtype(kind: "executable")
