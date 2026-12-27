@@ -409,3 +409,20 @@ test "epoch seconds timestamps auto-scale to ms" {
   )
   debug_inspect(rel_report.violations.length(), content="0")
 }
+
+///|
+test "null id is an invalid frame" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":null,"method":"auth"}}
+    #|{"ts":10,"dir":"in","payload":{"id":null,"result":true}}
+    #|{"ts":20,"dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"ts":30,"dir":"in","payload":{"id":1,"result":true}}
+  let (report, _, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+  )
+  debug_inspect(report.violations.length(), content="2")
+  debug_inspect(report.violations[0].kind, content="\"invalid_frame\"")
+  debug_inspect(report.violations[1].kind, content="\"invalid_frame\"")
+}
