@@ -22,26 +22,42 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Check if GitHub Pages is enabled
+        id: check_pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GitHub Pages is not enabled yet. Enable Settings -> Pages -> Source: GitHub Actions, then run this workflow to publish."
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.check_pages.outputs.enabled == 'true'
 
       - name: Install MoonBit
+        if: steps.check_pages.outputs.enabled == 'true'
         run: |
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
       - name: Build offline web workbench
+        if: steps.check_pages.outputs.enabled == 'true'
         run: bash scripts/build-web.sh
 
       - name: Setup Pages
+        if: steps.check_pages.outputs.enabled == 'true'
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Upload Pages artifact
+        if: steps.check_pages.outputs.enabled == 'true'
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./web
 
       - name: Deploy to GitHub Pages
         id: deployment
+        if: steps.check_pages.outputs.enabled == 'true'
         uses: actions/deploy-pages@v4
