@@ -146,7 +146,9 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
         let ts = match first_field(doc, ["ts", "timestamp", "time"]) {
           Some(v) =>
             match v.as_double() {
-              Some(d) => d
+              // Epoch seconds (float/int) vs milliseconds: values in (1e9, 1e11)
+              // are modern Unix seconds (2001..5138) and auto-scale to ms.
+              Some(d) => if d > 1.0e9 && d < 1.0e11 { d * 1000.0 } else { d }
               None =>
                 match v {
                   Str(s) =>

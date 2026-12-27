@@ -1,0 +1,793 @@
+import { analyze_session } from "./wirelint.js";
+
+const PRESETS = {
+  incident: {
+    name: "交易会话事故",
+    timeout: 5000,
+    hbGap: 30000,
+    hbMethods: "ping,heartbeat,keepalive",
+    slowN: 10,
+    rules: `# 交易长连接协议状态机规则
+initial connected
+require auth before * dir=out
+on auth dir=out from connected to authed
+on subscribe dir=out from authed to streaming
+seq params.seq monotonic dir=in reset_on reconnect`,
+    log: [
+      `{"ts":0,"dir":"out","payload":{"jsonrpc":"2.0","id":1,"method":"trade.place","params":{"symbol":"BTC","qty":1}}}`,
+      `{"ts":40,"dir":"in","payload":{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"not authed"}}}`,
+      `{"ts":100,"dir":"out","payload":{"jsonrpc":"2.0","id":2,"method":"auth","params":{"token":"***"}}}`,
+      `{"ts":180,"dir":"in","payload":{"jsonrpc":"2.0","id":2,"result":{"ok":true}}}`,
+      `{"ts":200,"dir":"out","payload":{"jsonrpc":"2.0","id":3,"method":"subscribe","params":{"channel":"ticks"}}}`,
+      `{"ts":260,"dir":"in","payload":{"jsonrpc":"2.0","id":3,"result":{"ok":true}}}`,
+      `{"ts":300,"dir":"in","payload":{"jsonrpc":"2.0","method":"tick","params":{"seq":101,"price":97000}}}`,
+      `{"ts":400,"dir":"in","payload":{"jsonrpc":"2.0","method":"tick","params":{"seq":102,"price":97010}}}`,
+      `{"ts":500,"dir":"in","payload":{"jsonrpc":"2.0","method":"tick","params":{"seq":105,"price":97040}}}`,
+      `{"ts":600,"dir":"out","payload":{"jsonrpc":"2.0","method":"ping"}}`,
+      `{"ts":700,"dir":"out","payload":{"jsonrpc":"2.0","id":4,"method":"order.query","params":{"id":"A1"}}}`,
+      `{"ts":9000,"dir":"in","payload":{"jsonrpc":"2.0","id":4,"result":{"status":"filled"}}}`,
+      `{"ts":9100,"dir":"in","payload":{"jsonrpc":"2.0","id":4,"result":{"status":"filled"}}}`,
+      `{"ts":9200,"dir":"out","payload":{"jsonrpc":"2.0","id":5,"method":"order.cancel","params":{"id":"A2"}}}`,
+      `{"ts":60000,"dir":"out","payload":{"jsonrpc":"2.0","method":"ping"}}`,
+    ].join("\n"),
+  },
+  authRecovery: {
+    name: "鉴权失败与恢复",
+    timeout: 3000,
+    hbGap: 15000,
+    hbMethods: "ping",
+    slowN: 10,
+    rules: `# 响应驱动状态机（on_ok / on_error / require_ok / expect）
+initial connected
+on auth dir=out from connected to authing
+on_error auth dir=in from authing to connected
+on_ok auth dir=in from authing to authed
+require_ok auth before trade.* dir=out
+forbid trade.* in connected,authing dir=out
+expect * jsonrpc == "2.0"
+expect auth params.token exists dir=out
+max_gap tick 3000 dir=in`,
+    log: [
+      `{"ts":"2026-06-01T08:00:00.000+08:00","dir":"out","payload":{"jsonrpc":"2.0","id":1,"method":"auth","params":{}}}`,
+      `{"ts":"2026-06-01T08:00:00.080+08:00","dir":"in","payload":{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"missing token"}}}`,
+      `{"ts":"2026-06-01T08:00:00.120+08:00","dir":"out","payload":{"jsonrpc":"2.0","id":2,"method":"trade.place","params":{"symbol":"ETH","qty":2}}}`,
+      `{"ts":"2026-06-01T08:00:00.160+08:00","dir":"in","payload":{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"not authed"}}}`,
+      `{"ts":"2026-06-01T08:00:00.250+08:00","dir":"out","payload":{"jsonrpc":"2.0","id":3,"method":"auth","params":{"token":"valid-jwt"}}}`,
+      `{"ts":"2026-06-01T08:00:00.310+08:00","dir":"in","payload":{"jsonrpc":"2.0","id":3,"result":{"ok":true,"uid":"u42"}}}`,
+      `{"ts":"2026-06-01T08:00:00.400+08:00","dir":"out","payload":{"jsonrpc":"2.0","id":4,"method":"trade.place","params":{"symbol":"ETH","qty":2}}}`,
+      `{"ts":"2026-06-01T08:00:00.445+08:00","dir":"in","payload":{"jsonrpc":"2.0","id":4,"result":{"order_id":"O-998"}}}`,
+      `{"ts":"2026-06-01T08:00:01.000+08:00","dir":"in","payload":{"jsonrpc":"2.0","method":"tick","params":{"seq":1,"price":3210}}}`,
+      `{"ts":"2026-06-01T08:00:05.200+08:00","dir":"in","payload":{"jsonrpc":"2.0","method":"tick","params":{"seq":2,"price":3225}}}`,
+    ].join("\n"),
+  },
+  clean: {
+    name: "洁净通过会话",
+    timeout: 5000,
+    hbGap: 30000,
+    hbMethods: "ping,heartbeat",
+    slowN: 10,
+    rules: `# 完整健康长连接会话（ISO-8601 + Batch + 重连重置 seq）
+initial connected
+on auth dir=out from connected to authing
+on_ok auth dir=in from authing to authed
+require_ok auth before trade.* dir=out
+expect * jsonrpc == "2.0"
+seq params.seq monotonic dir=in reset_on reconnect`,
+    log: [
+      `{"timestamp":"2026-06-01T00:00:00.000Z","direction":"send","payload":{"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":"tok_ok"}}}`,
+      `{"timestamp":"2026-06-01T00:00:00.028Z","direction":"recv","payload":{"jsonrpc":"2.0","id":1,"result":{"ok":true}}}`,
+      `{"timestamp":"2026-06-01T00:00:00.050Z","direction":"send","payload":{"jsonrpc":"2.0","id":2,"method":"trade.place","params":{"symbol":"BTC","qty":0.5}}}`,
+      `{"timestamp":"2026-06-01T00:00:00.092Z","direction":"recv","payload":{"jsonrpc":"2.0","id":2,"result":{"order_id":"ORD-1"}}}`,
+      `{"timestamp":"2026-06-01T00:00:00.200Z","direction":"recv","payload":[{"jsonrpc":"2.0","method":"tick","params":{"seq":1,"p":98000}},{"jsonrpc":"2.0","method":"tick","params":{"seq":2,"p":98010}}]}`,
+      `{"timestamp":"2026-06-01T00:00:05.000Z","direction":"send","payload":{"jsonrpc":"2.0","method":"ping"}}`,
+      `{"timestamp":"2026-06-01T00:00:06.000Z","direction":"send","payload":{"jsonrpc":"2.0","method":"reconnect"}}`,
+      `{"timestamp":"2026-06-01T00:00:06.100Z","direction":"recv","payload":{"jsonrpc":"2.0","method":"tick","params":{"seq":1,"p":98050}}}`,
+      `{"timestamp":"2026-06-01T00:00:10.000Z","direction":"send","payload":{"jsonrpc":"2.0","id":"q-3","method":"trade.query","params":{"order_id":"ORD-1"}}}`,
+      `{"timestamp":"2026-06-01T00:00:10.019Z","direction":"recv","payload":{"jsonrpc":"2.0","id":"q-3","result":{"status":"filled"}}}`,
+    ].join("\n"),
+  },
+  stress2k: {
+    name: "2000 帧压测",
+    timeout: 80,
+    hbGap: 30000,
+    hbMethods: "ping",
+    slowN: 10,
+    rules: `# 2000 帧大规模流校验（检验 O(n) 吞吐与精确 p50/p95/p99）
+expect * jsonrpc == "2.0"
+seq result.seq monotonic dir=in`,
+    log: (() => {
+      const lines = [];
+      const base = 1767225600000;
+      for (let i = 1; i <= 1000; i++) {
+        const ts = base + i * 200;
+        const lat = i === 999 ? 145 : i === 995 ? 92 : (i % 45) + 3;
+        lines.push(
+          `{"ts":${ts},"dir":"out","payload":{"jsonrpc":"2.0","id":${i},"method":"order.query","params":{"idx":${i}}}}`
+        );
+        const seq = i === 777 ? i + 2 : i > 777 ? i + 2 : i;
+        lines.push(
+          `{"ts":${ts + lat},"dir":"in","payload":{"jsonrpc":"2.0","id":${i},"result":{"seq":${seq}}}}`
+        );
+      }
+      return lines.join("\n");
+    })(),
+  },
+};
+
+const state = {
+  preset: "incident",
+  policy: "any", // 'any' | 'errors'
+  leftTab: "inspector", // 'inspector' | 'editor'
+  rightTab: "timeline", // 'timeline' | 'slow' | 'markdown' | 'json'
+  rawFmt: "json", // 'json' | 'text'
+  violationFilter: "all", // 'all' | 'error' | 'warning' | 'kind:<k>'
+  frameFilter: "all", // 'all' | 'bad'
+  frameSearch: "",
+  selectedFrame: null,
+  lastResult: null,
+  lastElapsedMs: 0,
+};
+
+const $ = (id) => document.getElementById(id);
+
+const els = {
+  logEditor: $("log-editor"),
+  rulesEditor: $("rules-editor"),
+  cfgTimeout: $("cfg-timeout"),
+  cfgHbGap: $("cfg-hb-gap"),
+  cfgHbMethods: $("cfg-hb-methods"),
+  cfgSlowN: $("cfg-slow-n"),
+  statFrames: $("stat-frames"),
+  statBreakdown: $("stat-breakdown"),
+  statErrors: $("stat-errors"),
+  statWarnings: $("stat-warnings"),
+  statParseSummary: $("stat-parse-summary"),
+  engineMs: $("engine-ms"),
+  statLatCount: $("stat-lat-count"),
+  latMin: $("lat-min"),
+  latAvg: $("lat-avg"),
+  latP50: $("lat-p50"),
+  latP95: $("lat-p95"),
+  latP99: $("lat-p99"),
+  latMax: $("lat-max"),
+  ciVerdict: $("ci-verdict"),
+  frameCountPill: $("frame-count-pill"),
+  rulesStatusPill: $("rules-status-pill"),
+  violationsPill: $("violations-pill"),
+  parseIssuesBar: $("parse-issues-bar"),
+  ruleErrorsBar: $("rule-errors-bar"),
+  frameList: $("frame-list"),
+  frameRenderNote: $("frame-render-note"),
+  frameSearch: $("frame-search"),
+  frameDrawer: $("frame-drawer"),
+  drawerTitle: $("drawer-title"),
+  drawerJson: $("drawer-json"),
+  violationFilters: $("violation-filters"),
+  timelineList: $("timeline-list"),
+  slowList: $("slow-list"),
+  markdownOutput: $("markdown-output"),
+  rawOutput: $("raw-output"),
+  dropOverlay: $("drop-overlay"),
+  toast: $("toast"),
+};
+
+function fmtNum(n) {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "-";
+  if (Math.abs(n - Math.round(n)) < 1e-6) return String(Math.round(n));
+  return n.toFixed(1);
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  els.toast.textContent = msg;
+  els.toast.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => els.toast.classList.remove("show"), 2000);
+}
+
+function runAnalysis() {
+  const logText = els.logEditor.value;
+  const rulesText = els.rulesEditor.value;
+  const timeout = Number(els.cfgTimeout.value);
+  const hbGap = Number(els.cfgHbGap.value);
+  const hbMethods = els.cfgHbMethods.value;
+  const slowN = Number(els.cfgSlowN.value);
+
+  const t0 = performance.now();
+  const rawJson = analyze_session(
+    logText,
+    rulesText,
+    Number.isFinite(timeout) ? timeout : 5000,
+    Number.isFinite(hbGap) ? hbGap : 30000,
+    hbMethods,
+    Number.isFinite(slowN) ? Math.trunc(slowN) : 10
+  );
+  const elapsed = performance.now() - t0;
+
+  state.lastResult = JSON.parse(rawJson);
+  state.lastElapsedMs = elapsed;
+  renderAll();
+}
+
+function renderAll() {
+  const res = state.lastResult;
+  if (!res) return;
+  const r = res.report;
+
+  // KPI Strip
+  els.statFrames.textContent = r.frames.toLocaleString();
+  const errRespHtml =
+    r.error_responses > 0
+      ? ` <span class="num-error">(${r.error_responses} err)</span>`
+      : "";
+  els.statBreakdown.innerHTML =
+    `<span>req ${r.requests}</span>` +
+    `<span>resp ${r.responses}${errRespHtml}</span>` +
+    `<span>notif ${r.notifications}</span>`;
+
+  els.statErrors.textContent = String(r.errors);
+  els.statWarnings.textContent = String(r.warnings);
+  els.engineMs.textContent = `MoonBit · ${state.lastElapsedMs < 1 ? state.lastElapsedMs.toFixed(2) : state.lastElapsedMs.toFixed(1)} ms`;
+
+  const issueCount = res.parse_issues.length;
+  const ruleErrCount = res.rule_errors.length;
+  els.statParseSummary.textContent =
+    (issueCount === 0 ? "解析零坏行" : `解析告警 ${issueCount} 处`) +
+    " · " +
+    (ruleErrCount === 0 ? "规则语法正常" : `规则语法错误 ${ruleErrCount} 处`);
+
+  const lat = r.latency;
+  els.statLatCount.textContent = `n=${lat.count}`;
+  if (lat.count > 0) {
+    els.latMin.textContent = fmtNum(lat.min_ms);
+    els.latAvg.textContent = fmtNum(lat.avg_ms);
+    els.latP50.textContent = fmtNum(lat.p50_ms);
+    els.latP95.textContent = fmtNum(lat.p95_ms);
+    els.latP99.textContent = fmtNum(lat.p99_ms);
+    els.latMax.textContent = fmtNum(lat.max_ms);
+  } else {
+    els.latMin.textContent = "-";
+    els.latAvg.textContent = "-";
+    els.latP50.textContent = "-";
+    els.latP95.textContent = "-";
+    els.latP99.textContent = "-";
+    els.latMax.textContent = "-";
+  }
+
+  const exitCode =
+    state.policy === "errors" ? res.exit_code_errors : res.exit_code_any;
+  if (exitCode === 0) {
+    els.ciVerdict.textContent = "PASS · exit 0";
+    els.ciVerdict.className = "verdict-badge verdict-pass";
+  } else {
+    els.ciVerdict.textContent = "FAIL · exit 1";
+    els.ciVerdict.className = "verdict-badge verdict-fail";
+  }
+
+  // Pills & alerts
+  els.frameCountPill.textContent = `${r.frames} 帧`;
+  els.violationsPill.textContent = `${r.violations.length} 条违约`;
+  const trimmedRules = els.rulesEditor.value
+    .split("\n")
+    .filter((ln) => ln.trim() && !ln.trim().startsWith("#")).length;
+  els.rulesStatusPill.textContent =
+    trimmedRules > 0 ? `${trimmedRules} 条规则` : "仅内置检查";
+
+  if (issueCount > 0) {
+    els.parseIssuesBar.classList.remove("hidden");
+    els.parseIssuesBar.innerHTML =
+      `<strong>日志解析提示（坏行已跳过，不影响其余帧分析）：</strong>` +
+      res.parse_issues
+        .slice(0, 5)
+        .map((it) => `<div><code>line ${it.line}</code>: ${escapeHtml(it.message)}</div>`)
+        .join("") +
+      (issueCount > 5 ? `<div>… 共 ${issueCount} 条</div>` : "");
+  } else {
+    els.parseIssuesBar.classList.add("hidden");
+  }
+
+  if (ruleErrCount > 0) {
+    els.ruleErrorsBar.classList.remove("hidden");
+    els.ruleErrorsBar.innerHTML =
+      `<strong>规则 DSL 语法错误：</strong>` +
+      res.rule_errors.map((e) => `<div><code>${escapeHtml(e)}</code></div>`).join("");
+  } else {
+    els.ruleErrorsBar.classList.add("hidden");
+  }
+
+  renderFrames();
+  renderViolationFilters();
+  renderTimeline();
+  renderSlowest();
+  els.markdownOutput.textContent = res.markdown;
+  renderRawOutput();
+}
+
+function renderFrames() {
+  const res = state.lastResult;
+  if (!res) return;
+  const byFrame = new Map();
+  for (const v of res.report.violations) {
+    if (!byFrame.has(v.frame)) byFrame.set(v.frame, []);
+    byFrame.get(v.frame).push(v);
+  }
+
+  const q = state.frameSearch.trim().toLowerCase();
+  let items = res.frames_meta;
+  if (state.frameFilter === "bad") {
+    items = items.filter((f) => byFrame.has(f.index));
+  }
+  if (q) {
+    items = items.filter(
+      (f) =>
+        f.raw.toLowerCase().includes(q) ||
+        String(f.index) === q ||
+        f.dir.includes(q)
+    );
+  }
+
+  const MAX_RENDER = 300;
+  let sliced = items;
+  if (items.length > MAX_RENDER) {
+    // Always keep selectedFrame visible if it is beyond MAX_RENDER
+    sliced = items.slice(0, MAX_RENDER);
+    if (
+      state.selectedFrame != null &&
+      !sliced.some((f) => f.index === state.selectedFrame)
+    ) {
+      const sel = items.find((f) => f.index === state.selectedFrame);
+      if (sel) sliced = [...sliced, sel];
+    }
+    els.frameRenderNote.textContent = `显示前 ${MAX_RENDER} / ${items.length} 帧（可切换“仅违约帧”或搜索定位）`;
+  } else {
+    els.frameRenderNote.textContent =
+      items.length !== res.frames_meta.length
+        ? `匹配 ${items.length} / ${res.frames_meta.length} 帧`
+        : "";
+  }
+
+  if (sliced.length === 0) {
+    els.frameList.innerHTML =
+      '<div class="empty-state"><p>没有匹配的消息帧</p></div>';
+    return;
+  }
+
+  const html = sliced
+    .map((f) => {
+      const vs = byFrame.get(f.index) || [];
+      const hasErr = vs.some((v) => v.severity === "error");
+      const hasWarn = !hasErr && vs.length > 0;
+      const cls = [
+        "frame-row",
+        hasErr ? "has-error" : hasWarn ? "has-warning" : "",
+        state.selectedFrame === f.index ? "selected" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const badges = vs.length
+        ? `<div class="f-badges">${vs
+            .map(
+              (v) =>
+                `<span class="mini-badge ${v.severity}">${escapeHtml(v.kind)}</span>`
+            )
+            .join("")}</div>`
+        : "";
+      const tsDisplay =
+        f.ts_ms > 1e11 ? `${Math.round(f.ts_ms - res.frames_meta[0].ts_ms)}ms` : `${fmtNum(f.ts_ms)}ms`;
+      return `<div class="${cls}" data-frame="${f.index}">
+        <span class="f-idx">#${f.index}</span>
+        <span class="f-ts" title="ts_ms = ${f.ts_ms}">${tsDisplay}</span>
+        <span class="dir-tag dir-${f.dir}">${f.dir}</span>
+        <div class="f-body">
+          <div class="f-raw">${escapeHtml(f.raw)}</div>
+          ${badges}
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  els.frameList.innerHTML = html;
+}
+
+function selectFrame(frameIndex, scroll = true) {
+  state.selectedFrame = frameIndex;
+  // Switch to inspector tab if currently in editor
+  if (state.leftTab !== "inspector") {
+    setLeftTab("inspector");
+  }
+  // If frameFilter/search hides this frame, reset filter so user always sees target frame
+  const res = state.lastResult;
+  if (res) {
+    const f = res.frames_meta.find((x) => x.index === frameIndex);
+    if (f) {
+      let row = els.frameList.querySelector(`[data-frame="${frameIndex}"]`);
+      if (!row) {
+        state.frameFilter = "all";
+        state.frameSearch = "";
+        els.frameSearch.value = "";
+        syncFrameFilterChips();
+        renderFrames();
+        row = els.frameList.querySelector(`[data-frame="${frameIndex}"]`);
+      } else {
+        renderFrames();
+        row = els.frameList.querySelector(`[data-frame="${frameIndex}"]`);
+      }
+      if (row && scroll) {
+        row.scrollIntoView({ behavior: "smooth", block: "center" });
+        row.classList.add("flash");
+      }
+      // Show pretty-printed JSON in drawer
+      els.frameDrawer.classList.remove("hidden");
+      els.drawerTitle.textContent = `Frame #${f.index} · ${f.dir.toUpperCase()} · ts=${f.ts_ms} ms`;
+      try {
+        els.drawerJson.textContent = JSON.stringify(JSON.parse(f.raw), null, 2);
+      } catch {
+        els.drawerJson.textContent = f.raw;
+      }
+    }
+  }
+  // Highlight matching timeline items
+  els.timelineList.querySelectorAll(".violation-item").forEach((el) => {
+    el.classList.toggle("active", Number(el.dataset.frame) === frameIndex);
+  });
+}
+
+function renderViolationFilters() {
+  const res = state.lastResult;
+  if (!res) return;
+  const r = res.report;
+
+  // Validate active filter still exists
+  if (
+    state.violationFilter.startsWith("kind:") &&
+    !res.kind_counts.some((k) => `kind:${k.kind}` === state.violationFilter)
+  ) {
+    state.violationFilter = "all";
+  }
+
+  const chips = [
+    `<button type="button" class="chip ${state.violationFilter === "all" ? "active" : ""}" data-vfilter="all">全部 (${r.violations.length})</button>`,
+    `<button type="button" class="chip chip-error ${state.violationFilter === "error" ? "active" : ""}" data-vfilter="error">Error (${r.errors})</button>`,
+    `<button type="button" class="chip chip-warn ${state.violationFilter === "warning" ? "active" : ""}" data-vfilter="warning">Warning (${r.warnings})</button>`,
+  ];
+  for (const kc of res.kind_counts) {
+    const key = `kind:${kc.kind}`;
+    const sevCls = kc.severity === "error" ? "chip-error" : "chip-warn";
+    chips.push(
+      `<button type="button" class="chip ${sevCls} ${state.violationFilter === key ? "active" : ""}" data-vfilter="${escapeHtml(key)}">${escapeHtml(kc.kind)} ×${kc.count}</button>`
+    );
+  }
+  els.violationFilters.innerHTML = chips.join("");
+}
+
+function renderTimeline() {
+  const res = state.lastResult;
+  if (!res) return;
+  let vs = res.report.violations;
+  if (state.violationFilter === "error") {
+    vs = vs.filter((v) => v.severity === "error");
+  } else if (state.violationFilter === "warning") {
+    vs = vs.filter((v) => v.severity === "warning");
+  } else if (state.violationFilter.startsWith("kind:")) {
+    const k = state.violationFilter.slice(5);
+    vs = vs.filter((v) => v.kind === k);
+  }
+
+  if (res.report.violations.length === 0) {
+    els.timelineList.innerHTML = `<div class="empty-state">
+      <h3>零违约 · 会话完全健康</h3>
+      <p>已校验 ${res.report.frames} 帧（${res.report.requests} 次请求、${res.report.responses} 次响应），全部通过协议与状态机规则。</p>
+    </div>`;
+    return;
+  }
+
+  if (vs.length === 0) {
+    els.timelineList.innerHTML = `<div class="empty-state"><p>当前过滤条件下没有违约记录</p></div>`;
+    return;
+  }
+
+  const firstTs = res.frames_meta.length > 0 ? res.frames_meta[0].ts_ms : 0;
+  els.timelineList.innerHTML = vs
+    .slice(0, 300)
+    .map((v) => {
+      const tsStr =
+        v.ts_ms > 1e11 ? `+${fmtNum(v.ts_ms - firstTs)} ms` : `${fmtNum(v.ts_ms)} ms`;
+      const active = state.selectedFrame === v.frame ? " active" : "";
+      return `<div class="violation-item${active}" data-frame="${v.frame}">
+        <div class="v-top">
+          <div class="v-meta">
+            <span class="sev-tag ${v.severity}">${v.severity}</span>
+            <span class="v-kind">${escapeHtml(v.kind)}</span>
+          </div>
+          <span class="v-frame-link">Frame #${v.frame} @ ${tsStr} →</span>
+        </div>
+        <div class="v-detail">${escapeHtml(v.detail)}</div>
+      </div>`;
+    })
+    .join("");
+}
+
+function renderSlowest() {
+  const res = state.lastResult;
+  if (!res) return;
+  const slow = res.report.slow;
+  if (slow.length === 0) {
+    els.slowList.innerHTML =
+      '<div class="empty-state"><p>尚无已配对完成的请求-响应调用</p></div>';
+    return;
+  }
+  const maxLat = Math.max(...slow.map((c) => Math.max(c.latency_ms, 0)), 1);
+  const budget = Number(els.cfgTimeout.value) || 5000;
+  els.slowList.innerHTML = slow
+    .map((c) => {
+      const pct = Math.max(3, Math.min(100, (Math.max(c.latency_ms, 0) / maxLat) * 100));
+      const over = c.latency_ms > budget ? " over-budget" : "";
+      return `<div class="slow-row" data-frame="${c.frame}">
+        <span class="slow-frame">Frame #${c.frame}</span>
+        <div class="slow-mid">
+          <span class="slow-method">${escapeHtml(c.method)} <span style="color:var(--ink-muted);font-weight:400">(id ${escapeHtml(c.id)})</span></span>
+          <div class="slow-bar-track"><div class="slow-bar-fill${over}" style="width:${pct.toFixed(1)}%"></div></div>
+        </div>
+        <span class="slow-ms">${fmtNum(c.latency_ms)} ms</span>
+      </div>`;
+    })
+    .join("");
+}
+
+function renderRawOutput() {
+  const res = state.lastResult;
+  if (!res) return;
+  if (state.rawFmt === "json") {
+    try {
+      els.rawOutput.textContent = JSON.stringify(JSON.parse(res.report_json), null, 2);
+    } catch {
+      els.rawOutput.textContent = res.report_json;
+    }
+  } else {
+    els.rawOutput.textContent = res.text;
+  }
+}
+
+function setLeftTab(tab) {
+  state.leftTab = tab;
+  $("left-tab-inspector").classList.toggle("active", tab === "inspector");
+  $("left-tab-editor").classList.toggle("active", tab === "editor");
+  $("panel-inspector").classList.toggle("hidden", tab !== "inspector");
+  $("panel-editor").classList.toggle("hidden", tab !== "editor");
+}
+
+function setRightTab(tab) {
+  state.rightTab = tab;
+  for (const t of ["timeline", "slow", "markdown", "json"]) {
+    $(`right-tab-${t}`).classList.toggle("active", t === tab);
+    $(`tab-${t}`).classList.toggle("hidden", t !== tab);
+  }
+}
+
+function syncFrameFilterChips() {
+  $("frame-filter-all").classList.toggle("active", state.frameFilter === "all");
+  $("frame-filter-bad").classList.toggle("active", state.frameFilter === "bad");
+}
+
+function loadPreset(key) {
+  const p = PRESETS[key];
+  if (!p) return;
+  state.preset = key;
+  state.selectedFrame = null;
+  state.violationFilter = "all";
+  els.frameDrawer.classList.add("hidden");
+  els.logEditor.value = p.log;
+  els.rulesEditor.value = p.rules;
+  els.cfgTimeout.value = String(p.timeout);
+  els.cfgHbGap.value = String(p.hbGap);
+  els.cfgHbMethods.value = p.hbMethods;
+  els.cfgSlowN.value = String(p.slowN);
+  document.querySelectorAll(".preset-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.preset === key);
+  });
+  runAnalysis();
+}
+
+function copyText(text, label) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => showToast(`已复制${label}`),
+      () => fallbackCopy(text, label)
+    );
+  } else {
+    fallbackCopy(text, label);
+  }
+}
+
+function fallbackCopy(text, label) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand("copy");
+  ta.remove();
+  showToast(`已复制${label}`);
+}
+
+function downloadFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`已下载 ${filename}`);
+}
+
+function handleFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    els.logEditor.value = String(reader.result || "");
+    document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+    state.selectedFrame = null;
+    els.frameDrawer.classList.add("hidden");
+    runAnalysis();
+    showToast(`已离线加载 ${file.name}`);
+  };
+  reader.readAsText(file);
+}
+
+// Event bindings
+document.querySelectorAll(".preset-btn").forEach((btn) => {
+  btn.addEventListener("click", () => loadPreset(btn.dataset.preset));
+});
+
+$("file-input").addEventListener("change", (e) => {
+  const file = e.target.files && e.target.files[0];
+  handleFile(file);
+  e.target.value = "";
+});
+
+document.querySelectorAll("[data-policy]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.policy = btn.dataset.policy;
+    $("policy-any").classList.toggle("active", state.policy === "any");
+    $("policy-errors").classList.toggle("active", state.policy === "errors");
+    renderAll();
+  });
+});
+
+document.querySelectorAll("[data-left-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => setLeftTab(btn.dataset.leftTab));
+});
+
+document.querySelectorAll("[data-right-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => setRightTab(btn.dataset.rightTab));
+});
+
+document.querySelectorAll("[data-frame-filter]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.frameFilter = btn.dataset.frameFilter;
+    syncFrameFilterChips();
+    renderFrames();
+  });
+});
+
+els.frameSearch.addEventListener("input", () => {
+  state.frameSearch = els.frameSearch.value;
+  renderFrames();
+});
+
+els.frameList.addEventListener("click", (e) => {
+  const row = e.target.closest(".frame-row");
+  if (row) selectFrame(Number(row.dataset.frame), false);
+});
+
+$("drawer-close").addEventListener("click", () => {
+  els.frameDrawer.classList.add("hidden");
+  state.selectedFrame = null;
+  renderFrames();
+});
+
+els.violationFilters.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-vfilter]");
+  if (!btn) return;
+  state.violationFilter = btn.dataset.vfilter;
+  renderViolationFilters();
+  renderTimeline();
+});
+
+els.timelineList.addEventListener("click", (e) => {
+  const item = e.target.closest(".violation-item");
+  if (item) selectFrame(Number(item.dataset.frame), true);
+});
+
+els.slowList.addEventListener("click", (e) => {
+  const row = e.target.closest(".slow-row");
+  if (row) selectFrame(Number(row.dataset.frame), true);
+});
+
+$("btn-clear-rules").addEventListener("click", () => {
+  els.rulesEditor.value = "";
+  runAnalysis();
+  showToast("已清空规则（当前仅运行内置检查）");
+});
+
+document.querySelectorAll("[data-raw-fmt]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.rawFmt = btn.dataset.rawFmt;
+    $("raw-fmt-json").classList.toggle("active", state.rawFmt === "json");
+    $("raw-fmt-text").classList.toggle("active", state.rawFmt === "text");
+    renderRawOutput();
+  });
+});
+
+$("btn-copy-md").addEventListener("click", () => {
+  if (state.lastResult) copyText(state.lastResult.markdown, " Markdown 报告");
+});
+
+$("btn-dl-md").addEventListener("click", () => {
+  if (state.lastResult) {
+    downloadFile("wirelint-report.md", state.lastResult.markdown, "text/markdown;charset=utf-8");
+  }
+});
+
+$("btn-copy-raw").addEventListener("click", () => {
+  if (state.lastResult) {
+    copyText(els.rawOutput.textContent, state.rawFmt === "json" ? " JSON" : "纯文本报告");
+  }
+});
+
+$("btn-dl-json").addEventListener("click", () => {
+  if (state.lastResult) {
+    downloadFile("wirelint-report.json", els.rawOutput.textContent, "application/json;charset=utf-8");
+  }
+});
+
+// Live debounced re-analysis on editor/config edits
+let debounceTimer = null;
+function scheduleRun() {
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(runAnalysis, 120);
+}
+
+for (const input of [
+  els.logEditor,
+  els.rulesEditor,
+  els.cfgTimeout,
+  els.cfgHbGap,
+  els.cfgHbMethods,
+  els.cfgSlowN,
+]) {
+  input.addEventListener("input", scheduleRun);
+}
+
+// Drag & Drop anywhere on the page
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => {
+  e.preventDefault();
+  dragDepth++;
+  els.dropOverlay.classList.add("visible");
+});
+window.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) els.dropOverlay.classList.remove("visible");
+});
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  els.dropOverlay.classList.remove("visible");
+  const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  handleFile(file);
+});
+
+// Initial load
+loadPreset("incident");

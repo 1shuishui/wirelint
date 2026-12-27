@@ -14,7 +14,7 @@ WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消�
 {"ts": 1735689600123, "dir": "out", "payload": {"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {}}}
 ```
 
-字段别名：`ts`/`timestamp`/`time`（数字 epoch 毫秒或 ISO-8601 字符串，如 `2026-01-01T08:00:00.500+08:00`），`dir`/`direction`（`in`/`out`、`send`/`recv`、`client`/`server`），`payload`/`data`/`message`（可以是对象，也可以是装着帧体的 JSON 字符串）。没有 payload 字段时整行即帧体。坏行不会中断分析，会作为 parse issue 单独报告。样例见 `samples/session.jsonl`。
+字段别名：`ts`/`timestamp`/`time`（epoch 毫秒、秒级浮点自动缩放或 ISO-8601 字符串，如 `2026-01-01T08:00:00.500+08:00`），`dir`/`direction`（`in`/`out`、`send`/`recv`、`client`/`server`，大小写不敏感），`payload`/`data`/`message`（可以是对象，也可以是装着帧体的 JSON 字符串）。没有 payload 字段时整行即帧体。坏行不会中断分析，会作为 parse issue 单独报告。样例见 `samples/session.jsonl`。
 
 ## 检查项
 
@@ -24,7 +24,7 @@ WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消�
 - **超时** `timeout`（可配阈值）+ **延迟分位统计**（min / avg / p50 / p95 / p99 / max）+ **最慢调用 Top N**（id/方法/帧号/耗时）
 - **错误响应统计** `error_responses`：汇总返回 JSON-RPC `error` 的响应数
 - **心跳断档** `heartbeat_gap`（心跳方法与间隔可配）
-- **非法帧** `invalid_frame`（含空 batch `[]`、`result`/`error`/`method` 冲突帧）、**时间戳倒退** `timestamp_regression`
+- **非法帧** `invalid_frame`（含空 batch `[]`、`id: null`/非标 id 类型、`result`/`error`/`method` 冲突帧）、**时间戳倒退** `timestamp_regression`
 - 批量帧（JSON-RPC batch 数组）自动展开；数字 id 与字符串 id 严格区分（`1` ≠ `"1"`）；双向请求按方向配对
 
 ## 状态机规则 DSL
@@ -87,12 +87,25 @@ let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 与 
 - JSON-RPC 运行时类包（如 moonjrpc）解决「怎么收发」，WireLint 解决「录下来的流有没有违约」，不做传输。
 - Agent 追踪类包（如 moon-trace）记录 Agent 执行轨迹；本项目面向 WebSocket/JSON-RPC 协议会话的离线校验与状态机规则。
 
+## 离线 Web 诊断工作台
+
+仓库自带由真实 MoonBit 引擎编译驱动的离线诊断网页（`web/`，详见 [docs/web-host.md](docs/web-host.md)）：
+
+- **单文件离线演示**：直接用浏览器双击打开 `web/standalone.html`（无需联网、无需本地服务器），内置 4 个典型演示场景（交易会话事故、鉴权失败与恢复、洁净通过会话、2000 帧压测），支持拖拽 `.jsonl` 日志、在线改规则 DSL、点击违约定位高亮原帧、切换 CI 门禁策略（`Any` / `ErrorsOnly`）以及一键导出 Markdown / JSON 报告。
+- **静态部署 / GitHub Pages**：直接托管 `web/` 目录即可。
+- **从 MoonBit 源码重新构建**：
+
+```bash
+./scripts/build-web.sh
+```
+
 ## 开发
 
 ```bash
 moon check
 moon test
 moon run cmd/main
+./scripts/build-web.sh
 ```
 
 MIT License。零第三方依赖。

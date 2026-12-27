@@ -1,0 +1,13 @@
+// Generated file, DON'T EDIT IT
+package "1shuishui/wirelint/web/bridge"
+
+// Values
+pub fn analyze_session(String, String, Double, Double, String, Int32) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

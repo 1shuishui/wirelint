@@ -691,7 +691,7 @@ test "round2: utf-8 BOM, empty/whitespace/corrupt logs, non-json string payloads
 }
 
 ///|
-test "round2: json-rpc 2.0 id type validation (null, empty string, 0 vs bool/arr/doc)" {
+test "round2: json-rpc 2.0 id type validation (empty string, 0 vs null/bool/arr/doc)" {
   let log =
     #|{"ts":0,"dir":"out","payload":{"id":0,"method":"zero"}}
     #|{"ts":1,"dir":"in","payload":{"id":0,"result":true}}
@@ -715,11 +715,11 @@ test "round2: json-rpc 2.0 id type validation (null, empty string, 0 vs bool/arr
   }
   debug_inspect(
     out,
-    content="\"response_without_request@5,invalid_frame@6,invalid_frame@7,invalid_frame@8\"",
+    content="\"invalid_frame@5,invalid_frame@6,invalid_frame@7,invalid_frame@8\"",
   )
   debug_inspect(report.requests, content="2")
-  debug_inspect(report.responses, content="3")
-  debug_inspect(report.error_responses, content="1")
+  debug_inspect(report.responses, content="2")
+  debug_inspect(report.error_responses, content="0")
 }
 
 ///|

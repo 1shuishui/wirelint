@@ -21,10 +21,12 @@ pub(all) struct RpcMessage {
 }
 
 ///|
+/// JSON-RPC 2.0: id must be a String or Number; null (discouraged in
+/// spec and unpairable in practice), bool, array, and object are invalid.
 fn is_valid_rpc_id(v : Value) -> Bool {
   match v {
-    Str(_) | Int(_) | Double(_) | Null => true
-    Bool(_) | Arr(_) | Doc(_) => false
+    Str(_) | Int(_) | Double(_) => true
+    Null | Bool(_) | Arr(_) | Doc(_) => false
   }
 }
 

@@ -14,7 +14,7 @@ One JSON object per line (JSONL):
 {"ts": 1735689600123, "dir": "out", "payload": {"jsonrpc": "2.0", "id": 1, "method": "auth", "params": {}}}
 ```
 
-Aliases: `ts`/`timestamp`/`time` (epoch ms number or ISO-8601 string), `dir`/`direction` (`in`/`out`, `send`/`recv`, `client`/`server`), `payload`/`data`/`message` (object, or a JSON string holding the frame body). Without a payload field the whole line is the frame. Malformed lines become parse issues instead of aborting analysis. See `samples/session.jsonl`.
+Aliases: `ts`/`timestamp`/`time` (epoch ms, auto-scaled epoch seconds, or ISO-8601 string), `dir`/`direction` (`in`/`out`, `send`/`recv`, `client`/`server`, case-insensitive), `payload`/`data`/`message` (object, or a JSON string holding the frame body). Without a payload field the whole line is the frame. Malformed lines become parse issues instead of aborting analysis. See `samples/session.jsonl`.
 
 ## Checks
 
@@ -23,7 +23,7 @@ Aliases: `ts`/`timestamp`/`time` (epoch ms number or ISO-8601 string), `dir`/`di
 - `timeout` (configurable), latency distribution (`min`/`avg`/`p50`/`p95`/`p99`/`max`), plus slowest-calls Top N (id/method/frame/latency)
 - `error_responses` count for JSON-RPC error responses
 - `heartbeat_gap` (methods and budget configurable)
-- `invalid_frame` (including empty batch `[]` and conflicting `result`/`error`/`method` objects), `timestamp_regression`
+- `invalid_frame` (including empty batch `[]`, `id: null` / non-scalar ids, and conflicting `result`/`error`/`method` objects), `timestamp_regression`
 - JSON-RPC batch arrays expand automatically; numeric and string ids are distinct (`1` ≠ `"1"`); bidirectional requests pair by direction
 
 ## State-machine rule DSL
@@ -74,12 +74,25 @@ Demo: `moon run cmd/main` (non-zero exit when violations exist). Scenarios: `moo
 
 JSON-RPC runtimes (e.g. moonjrpc) handle sending/receiving; WireLint does no transport and instead audits recorded streams. Agent tracing packages (e.g. moon-trace) record agent execution; this project validates WebSocket/JSON-RPC protocol sessions offline with state-machine rules.
 
+## Offline Web Workbench
+
+An interactive offline diagnostic workbench compiled directly from the MoonBit engine lives in `web/` (see `docs/web-host.md`):
+
+- **Zero-server offline demo**: double-click `web/standalone.html` in any browser — includes 4 built-in presets (trading incident, auth failure & recovery, clean session, 2000-frame stress test), drag-and-drop `.jsonl` loading, live rule DSL editing, click-to-highlight frame navigation, `Any`/`ErrorsOnly` CI gate toggle, and Markdown/JSON export.
+- **Static hosting / GitHub Pages**: serve the `web/` directory directly.
+- **Rebuild from MoonBit source**:
+
+```bash
+./scripts/build-web.sh
+```
+
 ## Development
 
 ```bash
 moon check
 moon test
 moon run cmd/main
+./scripts/build-web.sh
 ```
 
 MIT License. Zero third-party dependencies.

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WireLint — 离线 WebSocket / JSON-RPC 协议违约诊断工作台</title>
+  <meta name="description" content="纯 MoonBit 编译驱动的离线 WebSocket / JSON-RPC 消息流协议违约检查器：拖拽 JSONL 日志、实时状态机规则校验、延迟分位统计与逐帧定位高亮。" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f6266'/%3E%3Ctext x='16' y='22' text-anchor='middle' fill='%23ffffff' font-family='monospace' font-size='18' font-weight='700'%3EW%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1><span class="brand-mark">W</span>WireLint</h1>
+        <span class="brand-sub">离线 WebSocket / JSON-RPC 协议违约诊断工作台</span>
+      </div>
+      <div class="topbar-actions">
+        <div class="preset-group" role="group" aria-label="演示场景">
+          <button type="button" class="preset-btn active" id="preset-incident" data-preset="incident">交易会话事故</button>
+          <button type="button" class="preset-btn" id="preset-auth-recovery" data-preset="authRecovery">鉴权失败与恢复</button>
+          <button type="button" class="preset-btn" id="preset-clean" data-preset="clean">洁净通过会话</button>
+          <button type="button" class="preset-btn" id="preset-stress" data-preset="stress2k">2000 帧压测</button>
+        </div>
+        <label class="btn btn-primary" for="file-input" id="upload-btn">
+          导入 .jsonl
+          <input type="file" id="file-input" accept=".jsonl,.log,.txt,.json" class="hidden" />
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <!-- Summary Strip -->
+    <section class="summary-strip" aria-label="诊断汇总指标">
+      <div class="metric-cell">
+        <div class="metric-label">会话消息流</div>
+        <div class="metric-main">
+          <span id="stat-frames">0</span>
+          <span style="font-size:13px;font-weight:500;color:var(--ink-muted)">frames</span>
+        </div>
+        <div class="metric-sub" id="stat-breakdown">
+          <span>req 0</span><span>resp 0</span><span>notif 0</span>
+        </div>
+      </div>
+
+      <div class="metric-cell">
+        <div class="metric-label">
+          <span>协议违约</span>
+          <span class="engine-time" id="engine-ms">MoonBit · 0 ms</span>
+        </div>
+        <div class="metric-main">
+          <span id="stat-errors" class="num-error">0</span>
+          <span style="font-size:12.5px;font-weight:500;color:var(--ink-muted)">errors</span>
+          <span id="stat-warnings" class="num-warn">0</span>
+          <span style="font-size:12.5px;font-weight:500;color:var(--ink-muted)">warnings</span>
+        </div>
+        <div class="metric-sub" id="stat-parse-summary">解析零坏行 · 规则语法正常</div>
+      </div>
+
+      <div class="metric-cell">
+        <div class="metric-label">
+          <span>RPC 延迟分布 (ms)</span>
+          <span id="stat-lat-count" style="font-family:var(--font-mono);text-transform:none">n=0</span>
+        </div>
+        <div class="latency-grid" id="latency-grid">
+          <div class="lat-item"><span class="lat-k">min</span><span class="lat-v" id="lat-min">-</span></div>
+          <div class="lat-item"><span class="lat-k">avg</span><span class="lat-v" id="lat-avg">-</span></div>
+          <div class="lat-item"><span class="lat-k">p50</span><span class="lat-v lat-hi" id="lat-p50">-</span></div>
+          <div class="lat-item"><span class="lat-k">p95</span><span class="lat-v lat-hi" id="lat-p95">-</span></div>
+          <div class="lat-item"><span class="lat-k">p99</span><span class="lat-v lat-hi" id="lat-p99">-</span></div>
+          <div class="lat-item"><span class="lat-k">max</span><span class="lat-v" id="lat-max">-</span></div>
+        </div>
+      </div>
+
+      <div class="metric-cell">
+        <div class="metric-label">CI 门禁判定</div>
+        <div class="ci-row">
+          <span class="verdict-badge verdict-pass" id="ci-verdict">PASS · exit 0</span>
+        </div>
+        <div class="ci-row">
+          <span style="font-size:11.5px;color:var(--ink-muted)">策略</span>
+          <div class="policy-toggle" role="group" aria-label="CI 门禁策略">
+            <button type="button" id="policy-any" class="active" data-policy="any">严格 Any</button>
+            <button type="button" id="policy-errors" data-policy="errors">仅 Error</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Workbench -->
+    <section class="workbench">
+      <!-- Left Column: Frames + Rules -->
+      <div class="column">
+        <article class="panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span>抓包日志 (JSONL)</span>
+              <span class="count-pill" id="frame-count-pill">0 帧</span>
+            </div>
+            <div class="tabs" role="tablist">
+              <button type="button" class="tab-btn active" id="left-tab-inspector" data-left-tab="inspector">帧检查器</button>
+              <button type="button" class="tab-btn" id="left-tab-editor" data-left-tab="editor">编辑原始 JSONL</button>
+            </div>
+          </div>
+
+          <div id="parse-issues-bar" class="alert-bar hidden"></div>
+
+          <div id="panel-inspector">
+            <div class="frame-toolbar">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <button type="button" class="chip active" id="frame-filter-all" data-frame-filter="all">全部帧</button>
+                <button type="button" class="chip" id="frame-filter-bad" data-frame-filter="bad">仅违约帧</button>
+                <span id="frame-render-note" style="font-size:11.5px;color:var(--ink-muted)"></span>
+              </div>
+              <input type="search" id="frame-search" class="search-input" placeholder="过滤方法 / id / 内容..." aria-label="搜索消息帧" />
+            </div>
+            <div class="frame-list" id="frame-list"></div>
+            <div class="frame-detail-drawer hidden" id="frame-drawer">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <strong id="drawer-title">Frame #1</strong>
+                <button type="button" class="btn btn-sm" id="drawer-close">收起</button>
+              </div>
+              <pre id="drawer-json"></pre>
+            </div>
+          </div>
+
+          <div id="panel-editor" class="hidden">
+            <textarea id="log-editor" class="code-area" spellcheck="false" aria-label="JSONL 日志编辑器" placeholder="每行输入一条 JSON 日志，或直接将 .jsonl 文件拖入页面..."></textarea>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span>状态机规则 DSL</span>
+              <span class="count-pill" id="rules-status-pill">已启用</span>
+            </div>
+            <div style="display:flex;gap:6px">
+              <button type="button" class="btn btn-sm" id="btn-clear-rules">清空规则</button>
+            </div>
+          </div>
+          <div id="rule-errors-bar" class="alert-bar alert-error hidden"></div>
+          <textarea id="rules-editor" class="code-area" spellcheck="false" aria-label="状态机规则 DSL 编辑器" placeholder="# 可选：留空仅执行内置流级检查&#10;initial connected&#10;require_ok auth before trade.* dir=out"></textarea>
+          <div class="config-bar">
+            <div class="cfg-field">
+              <label for="cfg-timeout">超时阈值 (ms)</label>
+              <input type="number" id="cfg-timeout" value="5000" min="0" step="100" />
+            </div>
+            <div class="cfg-field">
+              <label for="cfg-hb-gap">心跳断档上限 (ms)</label>
+              <input type="number" id="cfg-hb-gap" value="30000" min="0" step="1000" />
+            </div>
+            <div class="cfg-field">
+              <label for="cfg-hb-methods">心跳方法 (逗号分隔)</label>
+              <input type="text" id="cfg-hb-methods" value="ping,heartbeat,keepalive" />
+            </div>
+            <div class="cfg-field">
+              <label for="cfg-slow-n">最慢 Top N</label>
+              <input type="number" id="cfg-slow-n" value="10" min="1" max="50" />
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Right Column: Report & Export -->
+      <div class="column">
+        <article class="panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span>诊断报告</span>
+              <span class="count-pill" id="violations-pill">0 条违约</span>
+            </div>
+            <div class="tabs" role="tablist">
+              <button type="button" class="tab-btn active" id="right-tab-timeline" data-right-tab="timeline">违约时间轴</button>
+              <button type="button" class="tab-btn" id="right-tab-slow" data-right-tab="slow">最慢调用</button>
+              <button type="button" class="tab-btn" id="right-tab-markdown" data-right-tab="markdown">Markdown</button>
+              <button type="button" class="tab-btn" id="right-tab-json" data-right-tab="json">JSON / 文本</button>
+            </div>
+          </div>
+
+          <!-- Tab 1: Timeline -->
+          <div id="tab-timeline">
+            <div class="filter-strip" id="violation-filters"></div>
+            <div class="timeline-list" id="timeline-list"></div>
+          </div>
+
+          <!-- Tab 2: Slowest calls -->
+          <div id="tab-slow" class="hidden">
+            <div class="slow-list" id="slow-list"></div>
+          </div>
+
+          <!-- Tab 3: Markdown -->
+          <div id="tab-markdown" class="hidden">
+            <div class="export-toolbar">
+              <span style="font-size:12px;color:var(--ink-secondary)">适合直接贴入 PR 评论、Issue、飞书或事故复盘文档</span>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="btn btn-sm" id="btn-copy-md">复制 Markdown</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-dl-md">下载 .md</button>
+              </div>
+            </div>
+            <pre class="output-pre" id="markdown-output"></pre>
+          </div>
+
+          <!-- Tab 4: JSON / Text -->
+          <div id="tab-json" class="hidden">
+            <div class="export-toolbar">
+              <div class="policy-toggle">
+                <button type="button" id="raw-fmt-json" class="active" data-raw-fmt="json">JSON</button>
+                <button type="button" id="raw-fmt-text" data-raw-fmt="text">纯文本报告</button>
+              </div>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="btn btn-sm" id="btn-copy-raw">复制</button>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-dl-json">下载 .json</button>
+              </div>
+            </div>
+            <pre class="output-pre" id="raw-output"></pre>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>100% 浏览器本地离线计算 · 由真实 MoonBit 编译引擎驱动（零第三方依赖、抓包数据绝不上传）</span>
+    <span>支持拖拽任意 <code>.jsonl</code> 文件到页面任意位置 · <a href="https://github.com/1shuishui/wirelint" target="_blank" rel="noopener">1shuishui/wirelint</a></span>
+  </footer>
+
+  <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
+    <div class="drop-box">
+      <h2>松开即可离线分析 JSONL 日志</h2>
+      <p>日志仅在本地浏览器内存中由 MoonBit 引擎解析，不会发送到任何服务器</p>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

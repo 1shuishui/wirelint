@@ -642,3 +642,46 @@ test "scale: 2000-frame stream analyzes cleanly in O(n)" {
   debug_inspect(report.latency.count, content="1000")
   debug_inspect(report.latency.p99_ms, content="5")
 }
+
+///|
+test "epoch seconds timestamps auto-scale to ms" {
+  let log =
+    #|{"ts":1767225600.0,"dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"ts":1767225609.5,"dir":"in","payload":{"id":1,"result":true}}
+  let (report, _, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+  )
+  // 9.5s latency > 5s timeout, only visible after scaling
+  debug_inspect(report.violations.length(), content="1")
+  debug_inspect(report.violations[0].kind, content="\"timeout\"")
+  debug_inspect(report.latency.p50_ms, content="9500")
+  // relative small timestamps stay as-is
+  let rel =
+    #|{"ts":0,"dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"ts":100,"dir":"in","payload":{"id":1,"result":true}}
+  let (rel_report, _, _) = @wirelint.analyze_jsonl(
+    rel,
+    "",
+    @wirelint.default_config(),
+  )
+  debug_inspect(rel_report.violations.length(), content="0")
+}
+
+///|
+test "null id is an invalid frame" {
+  let log =
+    #|{"ts":0,"dir":"out","payload":{"id":null,"method":"auth"}}
+    #|{"ts":10,"dir":"in","payload":{"id":null,"result":true}}
+    #|{"ts":20,"dir":"out","payload":{"id":1,"method":"auth"}}
+    #|{"ts":30,"dir":"in","payload":{"id":1,"result":true}}
+  let (report, _, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+  )
+  debug_inspect(report.violations.length(), content="2")
+  debug_inspect(report.violations[0].kind, content="\"invalid_frame\"")
+  debug_inspect(report.violations[1].kind, content="\"invalid_frame\"")
+}
