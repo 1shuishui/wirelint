@@ -43,26 +43,48 @@ fn get_str_opt(matches : @argparse.Matches, key : String) -> String? {
 }
 
 ///|
-fn get_double_opt(
+fn parse_nonneg_double_opt(
   matches : @argparse.Matches,
   key : String,
   fallback : Double,
-) -> Double {
+) -> Result[Double, String] {
   match get_str_opt(matches, key) {
-    Some(raw) => @string.parse_double(raw.trim()) catch { _ => fallback }
-    None => fallback
+    Some(raw) => {
+      let parsed = @string.parse_double(raw.trim()) catch {
+        _ =>
+          return Err(
+            "invalid --\{key} '\{raw}' (expected a non-negative number)",
+          )
+      }
+      if parsed < 0.0 || parsed != parsed {
+        return Err("invalid --\{key} '\{raw}' (must be >= 0)")
+      }
+      Ok(parsed)
+    }
+    None => Ok(fallback)
   }
 }
 
 ///|
-fn get_int_opt(
+fn parse_nonneg_int_opt(
   matches : @argparse.Matches,
   key : String,
   fallback : Int32,
-) -> Int32 {
+) -> Result[Int32, String] {
   match get_str_opt(matches, key) {
-    Some(raw) => @string.parse_int(raw.trim()) catch { _ => fallback }
-    None => fallback
+    Some(raw) => {
+      let parsed = @string.parse_int(raw.trim()) catch {
+        _ =>
+          return Err(
+            "invalid --\{key} '\{raw}' (expected a non-negative integer)",
+          )
+      }
+      if parsed < 0 {
+        return Err("invalid --\{key} '\{raw}' (must be >= 0)")
+      }
+      Ok(parsed)
+    }
+    None => Ok(fallback)
   }
 }
 
@@ -229,17 +251,40 @@ async fn main {
     None => if use_demo { demo_rules } else { "" }
   }
   let defaults = @lib.default_config()
+  let timeout_ms = match
+    parse_nonneg_double_opt(matches, "timeout", defaults.timeout_ms) {
+    Ok(v) => v
+    Err(msg) => {
+      eprintln("Error: \{msg}")
+      @env.exit(2)
+      defaults.timeout_ms
+    }
+  }
+  let heartbeat_gap_ms = match
+    parse_nonneg_double_opt(matches, "hb-gap", defaults.heartbeat_gap_ms) {
+    Ok(v) => v
+    Err(msg) => {
+      eprintln("Error: \{msg}")
+      @env.exit(2)
+      defaults.heartbeat_gap_ms
+    }
+  }
+  let slow_top_n = match
+    parse_nonneg_int_opt(matches, "slow-top", defaults.slow_top_n) {
+    Ok(v) => v
+    Err(msg) => {
+      eprintln("Error: \{msg}")
+      @env.exit(2)
+      defaults.slow_top_n
+    }
+  }
   let cfg : @lib.Config = {
-    timeout_ms: get_double_opt(matches, "timeout", defaults.timeout_ms),
+    timeout_ms,
     heartbeat_methods: split_csv(
       get_str_opt(matches, "hb-methods").unwrap_or("ping,heartbeat,keepalive"),
     ),
-    heartbeat_gap_ms: get_double_opt(
-      matches,
-      "hb-gap",
-      defaults.heartbeat_gap_ms,
-    ),
-    slow_top_n: get_int_opt(matches, "slow-top", defaults.slow_top_n),
+    heartbeat_gap_ms,
+    slow_top_n,
   }
   let (report, issues, rule_errors) = @lib.analyze_jsonl(
     log_text, rules_text, cfg,

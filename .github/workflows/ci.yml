@@ -8,7 +8,12 @@ on:
 
 jobs:
   check-build-test:
-    runs-on: ubuntu-latest
+    name: check-build-test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +50,15 @@ jobs:
           moon test --target native --release
           moon test --target wasm --release
 
-      - name: Smoke test CLI on sample session
+      - name: Smoke test CLI & exit codes
         run: |
-          moon run cmd/main -- samples/session.jsonl --rules samples/rules.txt --format markdown --fail-on never
-          moon run examples/scenarios
+          moon run cmd/main -- samples/session.jsonl --rules samples/rules.txt --format markdown --fail-on never > /dev/null
+          moon run examples/scenarios > /dev/null
+          set +e
+          moon run cmd/main -- samples/session.jsonl --rules samples/rules.txt --fail-on any > /dev/null
+          rc_any=$?
+          moon run cmd/main -- samples/session.jsonl --timeout abc > /dev/null 2>&1
+          rc_bad=$?
+          set -e
+          test "$rc_any" -eq 1
+          test "$rc_bad" -eq 2
