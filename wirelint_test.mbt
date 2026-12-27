@@ -426,3 +426,31 @@ test "null id is an invalid frame" {
   debug_inspect(report.violations[0].kind, content="\"invalid_frame\"")
   debug_inspect(report.violations[1].kind, content="\"invalid_frame\"")
 }
+
+///|
+test "latency percentiles in report" {
+  let mut log = ""
+  for i = 1; i <= 20; i = i + 1 {
+    log = log +
+      "{\"ts\":0,\"dir\":\"out\",\"payload\":{\"id\":" +
+      i.to_string() +
+      ",\"method\":\"m\"}}\n" +
+      "{\"ts\":" +
+      (i * 100).to_string() +
+      ",\"dir\":\"in\",\"payload\":{\"id\":" +
+      i.to_string() +
+      ",\"result\":true}}\n"
+  }
+  let (report, _, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+  )
+  // latencies 100..2000 step 100
+  debug_inspect(report.latency_p50_ms, content="1100")
+  debug_inspect(report.latency_p95_ms, content="2000")
+  debug_inspect(
+    @wirelint.report_to_markdown(report).contains("p95 2000"),
+    content="true",
+  )
+}
