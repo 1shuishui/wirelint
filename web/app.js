@@ -863,6 +863,8 @@ function messageName(frame) {
 }
 
 const canvas = $("trace");
+const theme = getComputedStyle(document.documentElement);
+const traceColor = key => theme.getPropertyValue("--" + key).trim();
 let cursor = 0;
 let timer;
 let speed = 1;
@@ -880,7 +882,7 @@ function markFaults() {
   bar.height = 5;
   const ctx = bar.getContext("2d");
   for (const i of faults) {
-    ctx.fillStyle = events[i].issue.severity === "error" ? "#ff697f" : "#ffbf57";
+    ctx.fillStyle = events[i].issue.severity === "error" ? traceColor("error") : traceColor("warn");
     ctx.fillRect((bar.width - 3) * i / Math.max(1, events.length - 1), 0, 3, 5);
   }
 }
@@ -897,7 +899,7 @@ function drawTrace() {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   if (!events.length) {
-    ctx.fillStyle = "#9caec9";
+    ctx.fillStyle = traceColor("ink-muted");
     ctx.fillText("暂无可回放的消息帧", width / 2, height / 2);
     return;
   }
@@ -905,16 +907,16 @@ function drawTrace() {
   const right = width - 18;
   const top = 54;
   const bottom = height - 56;
-  const cyan = "#40dfef";
-  const purple = "#ab95ff";
+  const outgoing = traceColor("accent");
+  const incoming = traceColor("in-tag");
   visibleCount = Math.min(events.length, Math.max(1, Math.floor((right - left) / 43)));
   visibleStart = Math.max(0, Math.min(cursor - Math.floor(visibleCount / 2), events.length - visibleCount));
   stepWidth = (right - left) / visibleCount;
   startX = left + stepWidth / 2;
   const selectedX = startX + (cursor - visibleStart) * stepWidth;
-  ctx.fillStyle = "#94caff0c";
+  ctx.fillStyle = "#f3f7ff";
   ctx.fillRect(selectedX - stepWidth / 2, 0, stepWidth, height);
-  for (const [y, color, label] of [[top, cyan, "客户端"], [bottom, purple, "服务端"]]) {
+  for (const [y, color, label] of [[top, outgoing, "客户端"], [bottom, incoming, "服务端"]]) {
     ctx.fillStyle = color;
     ctx.fillText(label, left / 2, y);
     ctx.fillStyle = color + "55";
@@ -927,7 +929,7 @@ function drawTrace() {
     const from = out ? top : bottom;
     const to = out ? bottom : top;
     const sign = out ? 1 : -1;
-    const color = issue ? (issue.severity === "error" ? "#ff697f" : "#ffbf57") : (out ? cyan : purple);
+    const color = issue ? (issue.severity === "error" ? traceColor("error") : traceColor("warn")) : (out ? outgoing : incoming);
     const selected = visibleStart + i === cursor;
     const span = Math.min(stepWidth * .32, 25);
     const mid = height / 2;
@@ -937,8 +939,6 @@ function drawTrace() {
       packet.style.offsetPath = `path("M ${x - span} ${from} C ${x - span} ${mid} ${x + span} ${mid} ${x + span} ${to}")`;
     }
     ctx.save();
-    ctx.shadowColor = color;
-    ctx.shadowBlur = selected ? 14 : 5;
     ctx.strokeStyle = color;
     ctx.lineWidth = selected ? 3 : 1.7;
     ctx.beginPath();
@@ -956,7 +956,7 @@ function drawTrace() {
     ctx.fill();
     ctx.restore();
     if (issue || selected) {
-      ctx.fillStyle = "#101a2d";
+      ctx.fillStyle = traceColor("surface");
       ctx.strokeStyle = color;
       ctx.beginPath();
       ctx.arc(x, mid, 9, 0, 2 * Math.PI);
@@ -965,7 +965,7 @@ function drawTrace() {
       ctx.fillStyle = color;
       ctx.fillText(issue ? "!" : "•", x, mid);
     }
-    ctx.fillStyle = selected ? color : "#a1b3cc";
+    ctx.fillStyle = selected ? color : traceColor("ink-muted");
     ctx.fillText("#" + frame.index, x, from - sign * 18, stepWidth - 4);
     ctx.fillStyle = color;
     const label = name.length > 12 ? name.slice(0, 11) + "…" : name;
