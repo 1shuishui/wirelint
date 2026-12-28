@@ -749,3 +749,227 @@ test "null id is an invalid frame" {
   debug_inspect(report.violations[0].kind, content="\"invalid_frame\"")
   debug_inspect(report.violations[1].kind, content="\"invalid_frame\"")
 }
+
+///|
+test "strict validation isolates bad batch elements from pairing and rules" {
+  let log =
+    #|{"ts":1,"dir":"out","payload":[{"jsonrpc":"2.0","id":0,"method":"auth"},{"method":"ping"},{"jsonrpc":"1.0","method":"hello"},{"jsonrpc":"2.0","method":"x","params":false}]}
+    #|{"ts":2,"dir":"in","payload":[{"jsonrpc":"2.0","id":0,"error":"oops"},{"jsonrpc":"2.0","id":0,"error":{"code":1.1,"message":"bad"}},{"jsonrpc":"2.0","id":0,"error":{"code":-1}},{"jsonrpc":"2.0","id":0,"result":null,"error":{}}]}
+    #|{"ts":3,"dir":"out","payload":{"jsonrpc":"2.0","id":"0","method":"trade"}}
+    #|{"ts":4,"dir":"in","payload":[{"jsonrpc":"2.0","id":0,"result":{}},{"jsonrpc":"2.0","id":"0","result":null}]}
+    #|{"ts":5,"dir":"in","payload":{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}}
+  let (report, issues, errors) = @wirelint.analyze_jsonl(
+    log,
+    "require_ok auth before trade",
+    @wirelint.default_config(),
+    strict_rpc=true,
+  )
+  assert_true(issues.is_empty() && errors.is_empty())
+  assert_eq(report.latency.count, 2)
+  assert_eq(report.error_responses, 1)
+  assert_eq(report.notifications, 0)
+  assert_eq(report.violations.length(), 8)
+  for i in 0..<7 {
+    assert_eq(report.violations[i].kind, "invalid_frame")
+  }
+  assert_eq(report.violations[7].kind, "require_ok_before")
+  assert_eq(report.violations[7].id, "\"0\"")
+  let json = @wirelint.report_value(report)
+  guard json.get_field("violations") is Some(Arr(entries)) else {
+    fail("missing violations")
+  }
+  assert_true(entries[3].get_field("id") is Some(Int(0)))
+  assert_true(entries[7].get_field("id") is Some(Str("0")))
+  assert_true(@wirelint.report_to_text(report).contains("[id \"0\"]"))
+  assert_true(
+    @wirelint.report_to_markdown(report).contains("| \"0\" | require_ok_before"),
+  )
+}
+
+///|
+test "JSON state machine handles failed auth, retry, success and wrong states" {
+  let config =
+    #|{
+    #| "initial":"connected",
+    #| "transitions":[
+    #|   {"method":"auth","from":"connected","to":"pending","dir":"out"},
+    #|   {"event":"on_error","method":"auth","from":"pending","to":"connected"},
+    #|   {"event":"on_ok","method":"auth","from":"pending","to":"ready"},
+    #|   {"method":"trade.*","from":"ready","to":"ready"}
+    #| ],
+    #| "rules":["require_ok auth before trade.* dir=out"]
+    #|}
+  let log =
+    #|{"dir":"out","jsonrpc":"2.0","method":"auth","id":1}
+    #|{"dir":"in","jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"denied"}}
+    #|{"dir":"out","jsonrpc":"2.0","method":"trade.place"}
+    #|{"dir":"out","jsonrpc":"2.0","method":"auth","id":2}
+    #|{"dir":"in","jsonrpc":"2.0","id":2,"result":true}
+    #|{"dir":"out","jsonrpc":"2.0","method":"trade.place"}
+  let (report, _, errors) = @wirelint.analyze_jsonl(
+    log,
+    config,
+    @wirelint.default_config(),
+    strict_rpc=true,
+  )
+  assert_true(errors.is_empty())
+  assert_eq(kinds(report), "require_ok_before@3,illegal_transition@3")
+  for
+    invalid in [
+      "{", "{}", "{\"unknown\":true}", "{\"transitions\":[{}]}", "{\"transitions\":[{\"from\":\"a\",\"to\":\"b\",\"method\":\"auth\",\"dir\":\"wrong\"}]}",
+      "{\"rules\":[\"initial forged\",42]}", "{\"rules\":[],\"rules\":[]}",
+    ] {
+    let (_, errors) = @wirelint.parse_rules(invalid)
+    assert_false(errors.is_empty())
+  }
+}
+
+///|
+test "heartbeat directions, control events and error budgets" {
+  let log =
+    #|{"ts":0,"type":"ping","dir":"out"}
+    #|{"ts":1,"type":"pong","dir":"in"}
+    #|{"ts":2,"type":"ping","dir":"in"}
+    #|{"ts":3,"type":"pong","dir":"out"}
+    #|{"ts":40000,"type":"ping","dir":"out"}
+    #|{"ts":40001,"type":"pong","dir":"in"}
+    #|{"ts":40002,"type":"close","code":1006,"payload":{}}
+    #|{"ts":40003,"type":"ping"}
+  let report = run(log, "")
+  assert_eq(
+    kinds(report),
+    "heartbeat_gap@5,heartbeat_gap@6,abnormal_disconnect@7,data_after_close@8",
+  )
+  assert_eq(@wirelint.exit_code_with(report, Any, max_violations=4), 0)
+  assert_eq(@wirelint.exit_code_with(report, Any, max_violations=3), 1)
+  assert_eq(@wirelint.exit_code_with(report, ErrorsOnly, max_violations=2), 0)
+  assert_eq(@wirelint.exit_code_with(report, ErrorsOnly, max_violations=1), 1)
+}
+
+///|
+test "QuickCheck: malformed replies never consume strict requests" {
+  @quickcheck.check((ids : Array[Int32]) => {
+    let buf = StringBuilder()
+    for id in ids {
+      buf.write_string(
+        "{\"dir\":\"out\",\"jsonrpc\":\"2.0\",\"id\":\{id},\"method\":\"lookup\"}\n",
+      )
+      buf.write_string(
+        "{\"dir\":\"in\",\"jsonrpc\":\"2.0\",\"id\":\{id},\"error\":false}\n",
+      )
+      buf.write_string(
+        "{\"dir\":\"in\",\"jsonrpc\":\"2.0\",\"id\":\{id},\"result\":null}\n",
+      )
+    }
+    let (report, _, _) = @wirelint.analyze_jsonl(
+      buf.to_string(),
+      "",
+      @wirelint.default_config(),
+      strict_rpc=true,
+    )
+    report.latency.count == ids.length() &&
+    report.violations.length() == ids.length() &&
+    report.violations
+    .iter()
+    .all(v => v.kind == "invalid_frame" && v.frame % 3 == 2)
+  })
+}
+
+///|
+test "strict mixed batch rejects ambiguous ids and accepts structured parameters" {
+  let log =
+    #|{"type":"text","payload":[[],null,{"jsonrpc":"2.0","method":"a","method":"b"},{"jsonrpc":"2.0","method":"x","id":9007199254740993},{"jsonrpc":"2.0","method":"x","id":false},{"jsonrpc":"2.0","method":42},{"jsonrpc":"2.0","method":"list","params":[]},{"jsonrpc":"2.0","method":"named","params":{}}]}
+  let (report, _, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+    strict_rpc=true,
+  )
+  assert_eq(report.notifications, 2)
+  assert_eq(report.violations.length(), 6)
+  assert_true(
+    report.violations.iter().all(v => v.frame == 1 && v.kind == "invalid_frame"),
+  )
+  let (frames, _) = @wirelint.parse_jsonl(log)
+  assert_eq(@wirelint.classify(frames[0].payload).length(), 8)
+}
+
+///|
+test "mixed line endings and extreme timestamps leave a valid JSON report" {
+  let log = "{\"ts\":-1e308,\"id\":1,\"method\":\"t\"}\r\n\r{\"ts\":1e308,\"dir\":\"in\",\"id\":1,\"result\":null}\n{\"method\":\"orphan\",\"id\":2}"
+  let (report, issues, _) = @wirelint.analyze_jsonl(
+    log,
+    "",
+    @wirelint.default_config(),
+  )
+  assert_eq(issues.length(), 2)
+  assert_eq(issues[1].line, 3)
+  assert_eq(report.latency.count, 1)
+  assert_eq(kinds(report), "orphan_request@4")
+  assert_true(@wirelint.parse_json(@wirelint.report_to_json(report)) is Some(_))
+  assert_true(@wirelint.parse_json("1e10000") is None)
+  assert_true(@wirelint.parse_json("1e-10000") is Some(Double(0.0)))
+}
+
+///|
+test "JSON configuration reports unknown, duplicate and unsupported transition keys" {
+  let config =
+    #|
+    #|{"transitions":[{"typo":"auth"},{"method":"m","method":"n"},{"method":"m","from":"a","to":"b","event":"maybe"}]}
+  let (rules, errors) = @wirelint.parse_rules(config)
+  assert_true(rules.rules.is_empty())
+  assert_eq(errors.length(), 3)
+  assert_true(errors[2].contains("transitions[2]"))
+}
+
+///|
+test "direction-like method names cannot satisfy an outgoing auth rule" {
+  let log =
+    #|{"dir":"in","method":"out|auth","id":3}
+    #|{"dir":"out","result":true,"id":3}
+    #|{"dir":"out","method":"trade"}
+  let rules = "require auth before trade dir=out\nrequire_ok auth before trade dir=out"
+  assert_eq(kinds(run(log, rules)), "require_before@3,require_ok_before@3")
+}
+
+///|
+test "heartbeat list accepts pasted settings with blanks" {
+  let methods = @wirelint.parse_heartbeat_methods(
+    "ping,  beat ,\r\n, pong\n \t",
+  )
+  assert_eq(methods.join("|"), "ping|beat|pong")
+  assert_true(@wirelint.parse_heartbeat_methods("").is_empty())
+}
+
+///|
+test "incremental JSONL and array APIs agree on rules, batches and physical lines" {
+  let log =
+    #|{"dir":"out","payload":[{"id":1,"method":"auth"},{"jsonrpc":"2.0","method":"trade"}]}
+    #|
+    #|bad
+    #|{"type":"ping","payload":{"jsonrpc":"2.0","method":"trade"}}
+    #|{"dir":"out","jsonrpc":"2.0","id":2,"method":"auth"}
+    #|{"dir":"in","jsonrpc":"2.0","id":2,"result":true}
+    #|{"dir":"out","jsonrpc":"2.0","method":"trade"}
+  let text = "require auth before trade\nrequire_ok auth before trade"
+  let config = @wirelint.default_config()
+  let (frames, _) = @wirelint.parse_jsonl(log)
+  let (rules, _) = @wirelint.parse_rules(text)
+  assert_true(@wirelint.apply_rules(frames, @wirelint.empty_rules()).is_empty())
+  let issues = @wirelint.apply_rules(frames, rules, strict_rpc=true)
+  assert_eq(issues.length(), 2)
+  assert_true(issues.iter().all(v => v.frame == 1))
+  assert_eq(@wirelint.apply_rules(frames, rules).length(), 1)
+  for strict_rpc in [true, false] {
+    let (stream, bad, _) = @wirelint.analyze_jsonl(
+      log,
+      text,
+      config,
+      strict_rpc~,
+    )
+    let array = @wirelint.analyze(frames, config, rules, strict_rpc~)
+    assert_eq(bad.length(), 1)
+    assert_eq(bad[0].line, 3)
+    assert_eq(@wirelint.report_to_json(stream), @wirelint.report_to_json(array))
+  }
+}

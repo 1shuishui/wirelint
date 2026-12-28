@@ -31,7 +31,7 @@ The hard bugs in long-connection integration are stream-level, not frame-level: 
 
 ## Input
 
-Use one connection per file. Frame numbers are original JSONL line numbers, including skipped lines. Use `expect * jsonrpc == "2.0"` to require the version on requests, notifications and responses. Top-level `type` values `ping`, `pong`, `close` and `disconnect` represent WebSocket events. Run `moon run cmd/main -- samples/control.jsonl --fail-on never` to see a missing opposite-direction pong, an abnormal disconnect and data after close on lines 3, 4 and 5.
+Use one connection per file. Frame numbers are original JSONL line numbers, including skipped lines. Top-level `type` values `ping`, `pong`, `close` and `disconnect` represent WebSocket events. Run `moon run cmd/main -- samples/control.jsonl --fail-on never` to see a missing opposite-direction pong, an abnormal disconnect and data after close on lines 3, 4 and 5.
 
 One JSON object per line (JSONL):
 
@@ -48,7 +48,7 @@ Aliases: `ts`/`timestamp`/`time` (epoch ms, auto-scaled epoch seconds, or ISO-86
 - `timeout` (configurable), latency distribution (`min`/`avg`/`p50`/`p95`/`p99`/`max`), plus slowest-calls Top N (id/method/frame/latency)
 - `error_responses` count for JSON-RPC error responses
 - `heartbeat_gap` (methods and budget configurable)
-- `invalid_frame` (including empty batch `[]`, `id: null` / non-scalar ids, and conflicting `result`/`error`/`method` objects), `timestamp_regression`
+- `invalid_frame` (including empty batch `[]`, request `id: null` / non-scalar ids, and conflicting `result`/`error`/`method` objects), `timestamp_regression`
 - JSON-RPC batch arrays expand automatically; numeric and string ids are distinct (`1` ≠ `"1"`); bidirectional requests pair by direction
 
 ## State-machine rule DSL
@@ -77,6 +77,12 @@ max_gap tick 5000 dir=in
 - `max_gap METHOD MS` — consecutive METHOD frames may not be more than MS apart; catches stalled push streams and custom heartbeats (warning)
 - `dir=in|out` scopes a rule to one direction (invalid or duplicate `dir=` options report parse errors)
 
+## Protocol validation
+
+The CLI and browser require JSON-RPC 2.0 by default. Use `--relaxed-rpc` for legacy envelopes. Library callers can opt in with `strict_rpc=true`. Invalid messages cannot complete a request or trigger a state transition. The browser runs WASM-GC with a JS fallback.
+
+Run `moon run cmd/main -- samples/mcp.jsonl -r samples/mcp.json --fail-on never` to reproduce a premature tool request, a 6170 ms call and an orphan request. The JSON state machine accepts `initial`, `transitions` (method, from, to, optional dir and event) and `rules` (DSL strings). Use `--max-violations N` to tolerate up to N events counted by the selected policy. With `--strict-input`, empty input, parsing issues and rule errors exit with code 2.
+
 ## CLI Usage
 
 ```bash
@@ -100,6 +106,7 @@ let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
   log_text,
   rules_text,
   @wirelint.default_config(),
+  strict_rpc=true,
 )
 println(@wirelint.report_to_text(report)) // error/warning graded + latency percentiles
 println(@wirelint.report_to_markdown(report)) // Markdown incident summary

@@ -56,7 +56,7 @@ fn parse_nonneg_double_opt(
             "invalid --\{key} '\{raw}' (expected a non-negative number)",
           )
       }
-      if parsed < 0.0 || parsed != parsed {
+      if parsed < 0.0 || !parsed.is_finite() {
         return Err("invalid --\{key} '\{raw}' (must be >= 0)")
       }
       Ok(parsed)
@@ -89,35 +89,6 @@ fn parse_nonneg_int_opt(
 }
 
 ///|
-fn split_csv(text : String) -> Array[String] {
-  let out : Array[String] = []
-  let buf = StringBuilder()
-  let mut has_chars = false
-  for c in text {
-    if c == ',' {
-      if has_chars {
-        let s = buf.to_string().trim().to_owned()
-        if s.length() > 0 {
-          out.push(s)
-        }
-        buf.reset()
-        has_chars = false
-      }
-    } else {
-      buf.write_char(c)
-      has_chars = true
-    }
-  }
-  if has_chars {
-    let s = buf.to_string().trim().to_owned()
-    if s.length() > 0 {
-      out.push(s)
-    }
-  }
-  out
-}
-
-///|
 async fn eprintln(msg : String) -> Unit {
   @stdio.stderr.write(@utf8.encode("\{msg}\n")) catch {
     _ => ()
@@ -128,9 +99,14 @@ async fn eprintln(msg : String) -> Unit {
 async fn main {
   let cmd = @argparse.Command(
     "wirelint",
-    version="0.2.0",
+    version="0.3.0",
     about="Offline WebSocket / JSON-RPC message-stream protocol violation checker",
     flags=[
+      FlagArg(
+        "relaxed-rpc",
+        long="relaxed-rpc",
+        about="Allow legacy messages without JSON-RPC 2.0 envelope checks",
+      ),
       FlagArg(
         "demo",
         long="demo",
@@ -139,15 +115,20 @@ async fn main {
       FlagArg(
         "strict-input",
         long="strict-input",
-        about="Exit with code 2 when JSONL parse issues or rule syntax errors exist",
+        about="Exit with code 2 on empty input, JSONL issues or rule syntax errors",
       ),
     ],
     options=[
       OptionArg(
+        "max-violations",
+        long="max-violations",
+        about="Allow up to N violations counted by --fail-on (default: 0)",
+      ),
+      OptionArg(
         "rules",
         short='r',
         long="rules",
-        about="Path to state-machine rule DSL file",
+        about="Path to state-machine rules file (JSON or DSL)",
       ),
       OptionArg(
         "format",
@@ -201,7 +182,13 @@ async fn main {
       ),
     ],
   )
-  let matches = cmd.parse(env=@env.get_env_vars())
+  let matches = cmd.parse(env=@env.get_env_vars()) catch {
+    err => {
+      eprintln(err.to_string())
+      @env.exit(2)
+      return
+    }
+  }
   let run_demo = matches.flags.get("demo").unwrap_or(false)
   let strict_input = matches.flags.get("strict-input").unwrap_or(false)
   let input_opt = get_str_opt(matches, "input")
@@ -209,6 +196,38 @@ async fn main {
   let format = get_str_opt(matches, "format").unwrap_or("text")
   let output_opt = get_str_opt(matches, "output")
   let fail_on = get_str_opt(matches, "fail-on").unwrap_or("any")
+  let policy : @lib.FailOn? = match fail_on {
+    "any" => Some(Any)
+    "errors" => Some(ErrorsOnly)
+    "never" => None
+    _ => {
+      eprintln(
+        "Error: unknown --fail-on '\{fail_on}' (expected any, errors, or never)",
+      )
+      @env.exit(2)
+      return
+    }
+  }
+  if output_opt is Some(path) {
+    let output = @fs.realpath(path) catch { _ => path }
+    for source in [input_opt, rules_opt] {
+      if source is Some(file) && file != "-" {
+        let original = @fs.realpath(file) catch { _ => file }
+        if output == original {
+          eprintln("Error: output would overwrite input or rules")
+          @env.exit(2)
+        }
+      }
+    }
+  }
+  let budget = match parse_nonneg_int_opt(matches, "max-violations", 0) {
+    Ok(n) => n
+    Err(msg) => {
+      eprintln("Error: " + msg)
+      @env.exit(2)
+      0
+    }
+  }
   let use_demo = run_demo || input_opt is None
   let log_text = if use_demo {
     demo_log
@@ -280,14 +299,17 @@ async fn main {
   }
   let cfg : @lib.Config = {
     timeout_ms,
-    heartbeat_methods: split_csv(
+    heartbeat_methods: @lib.parse_heartbeat_methods(
       get_str_opt(matches, "hb-methods").unwrap_or("ping,heartbeat,keepalive"),
     ),
     heartbeat_gap_ms,
     slow_top_n,
   }
   let (report, issues, rule_errors) = @lib.analyze_jsonl(
-    log_text, rules_text, cfg,
+    log_text,
+    rules_text,
+    cfg,
+    strict_rpc=!matches.flags.get("relaxed-rpc").unwrap_or(false),
   )
   let rendered = match format {
     "text" => @lib.report_to_text(report)
@@ -323,19 +345,14 @@ async fn main {
       eprintln("  \{err}")
     }
   }
+  if strict_input && report.frames == 0 {
+    eprintln("wirelint: no usable frames")
+    @env.exit(2)
+  }
   if strict_input && (issues.length() > 0 || rule_errors.length() > 0) {
     @env.exit(2)
   }
-  let code = match fail_on {
-    "any" => @lib.exit_code_with(report, @lib.FailOn::Any)
-    "errors" => @lib.exit_code_with(report, @lib.FailOn::ErrorsOnly)
-    "never" => 0
-    other => {
-      eprintln(
-        "Error: unknown --fail-on '\{other}' (expected any, errors, or never)",
-      )
-      2
-    }
+  if policy is Some(gate) {
+    @env.exit(@lib.exit_code_with(report, gate, max_violations=budget))
   }
-  @env.exit(code)
 }

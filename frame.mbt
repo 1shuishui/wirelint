@@ -51,49 +51,31 @@ pub(all) struct ParseIssue {
 }
 
 ///|
-fn split_lines(text : String) -> Array[String] {
-  let out : Array[String] = []
-  let buf = StringBuilder()
-  let mut has_content = false
-  let mut first_char = true
-  for c in text {
-    if first_char {
-      first_char = false
-      if c.to_int() == 0xFEFF {
-        continue
+fn split_lines(text : String) -> Iter[String] {
+  let mut pos = if text.has_prefix("\uFEFF") { 1 } else { 0 }
+  Iter(fn() {
+    if pos >= text.length() {
+      return None
+    }
+    let start = pos
+    while pos < text.length() && text[pos] != 10 && text[pos] != 13 {
+      pos += 1
+    }
+    let line = text[start:pos].to_owned()
+    if pos < text.length() {
+      let cr = text[pos] == 13
+      pos += 1
+      if cr && pos < text.length() && text[pos] == 10 {
+        pos += 1
       }
     }
-    if c == '\n' {
-      out.push(buf.to_string())
-      buf.reset()
-      has_content = false
-    } else if c != '\r' {
-      buf.write_char(c)
-      has_content = true
-    }
-  }
-  if has_content {
-    out.push(buf.to_string())
-  }
-  out
+    Some(line)
+  })
 }
 
 ///|
 fn trim(text : String) -> String {
-  let chars = text.to_array()
-  let mut start = 0
-  let mut end = chars.length()
-  while start < end && (chars[start] == ' ' || chars[start] == '\t') {
-    start = start + 1
-  }
-  while end > start && (chars[end - 1] == ' ' || chars[end - 1] == '\t') {
-    end = end - 1
-  }
-  let buf = StringBuilder()
-  for i = start; i < end; i = i + 1 {
-    buf.write_char(chars[i])
-  }
-  buf.to_string()
+  text.trim(chars=" \t").to_owned()
 }
 
 ///|
@@ -134,22 +116,37 @@ fn parse_dir(text : String) -> Dir? {
 /// Blank lines are skipped; malformed lines become issues, not
 /// hard failures, so a mostly-good log still analyzes.
 pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
-  let frames : Array[Frame] = []
   let issues : Array[ParseIssue] = []
-  let lines = split_lines(text)
-  for li = 0; li < lines.length(); li = li + 1 {
-    let line = trim(lines[li])
+  (jsonl_frames(text, issues).collect(), issues)
+}
+
+///|
+fn jsonl_frames(text : String, issues : Array[ParseIssue]) -> Iter[Frame] {
+  let mut number = 0
+  split_lines(text).filter_map(fn(raw) {
+    number += 1
+    let line = trim(raw)
     if line.length() == 0 {
-      continue
+      return None
     }
     match parse_json(line) {
-      None => issues.push({ line: li + 1, message: "line is not valid JSON", })
+      None => {
+        issues.push({ line: number, message: "line is not valid JSON", })
+        None
+      }
       Some(doc) => {
         let ts = match first_field(doc, ["ts", "timestamp", "time"]) {
           Some(v) =>
             match v.as_double() {
               // Epoch seconds (float/int) vs milliseconds: values in (1e9, 1e11)
               // are modern Unix seconds (2001..5138) and auto-scale to ms.
+              Some(d) if d > 9007199254740991.0 || d < -9007199254740991.0 => {
+                issues.push({
+                  line: number,
+                  message: "timestamp outside safe millisecond range, assumed 0",
+                })
+                0.0
+              }
               Some(d) => if d > 1.0e9 && d < 1.0e11 { d * 1000.0 } else { d }
               None =>
                 match v {
@@ -158,7 +155,7 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
                       Some(d) => d
                       None => {
                         issues.push({
-                          line: li + 1,
+                          line: number,
                           message: "invalid timestamp \"" + s + "\", assumed 0",
                         })
                         0.0
@@ -166,7 +163,7 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
                     }
                   _ => {
                     issues.push({
-                      line: li + 1,
+                      line: number,
                       message: "non-numeric/non-string timestamp, assumed 0",
                     })
                     0.0
@@ -181,7 +178,7 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
               Some(d) => d
               None => {
                 issues.push({
-                  line: li + 1,
+                  line: number,
                   message: "unknown direction \"" + s + "\", assumed out",
                 })
                 Out
@@ -189,21 +186,12 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
             }
           Some(_) => {
             issues.push({
-              line: li + 1,
+              line: number,
               message: "non-string direction, assumed out",
             })
             Out
           }
           None => Out
-        }
-        let payload = match first_field(doc, ["payload", "data", "message"]) {
-          Some(Str(s)) =>
-            match parse_json(s) {
-              Some(inner) => inner
-              None => Str(s)
-            }
-          Some(v) => v
-          None => doc
         }
         let control = match doc.get_field("type") {
           Some(Str(kind)) => {
@@ -215,18 +203,23 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
           }
           _ => ""
         }
-        frames.push({
-          index: li + 1,
-          control,
-          ts_ms: ts,
-          dir,
-          payload,
-          raw: line,
-        })
+        let payload = if control == "close" && doc.get_field("code") is Some(_) {
+          doc
+        } else {
+          match first_field(doc, ["payload", "data", "message"]) {
+            Some(Str(s)) =>
+              match parse_json(s) {
+                Some(inner) => inner
+                None => Str(s)
+              }
+            Some(v) => v
+            None => doc
+          }
+        }
+        Some({ index: number, control, ts_ms: ts, dir, payload, raw: line, })
       }
     }
-  }
-  (frames, issues)
+  })
 }
 
 ///|

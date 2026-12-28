@@ -76,6 +76,9 @@ pub fn report_to_text(report : Report) -> String {
     buf.write_string(severity_of(v.kind))
     buf.write_char(' ')
     buf.write_string(v.kind)
+    if v.id != "" {
+      buf.write_string(" [id " + v.id + "]")
+    }
     buf.write_string(": ")
     buf.write_string(v.detail)
     buf.write_char('\n')
@@ -99,6 +102,11 @@ pub fn report_to_text(report : Report) -> String {
 
 ///|
 pub fn report_to_json(report : Report) -> String {
+  report_value(report).to_json()
+}
+
+///|
+pub fn report_value(report : Report) -> Value {
   let violations : Array[Value] = []
   for v in report.violations {
     violations.push(
@@ -106,6 +114,7 @@ pub fn report_to_json(report : Report) -> String {
         ("kind", Str(v.kind)),
         ("severity", Str(severity_of(v.kind))),
         ("frame", Int(v.frame)),
+        ("id", if v.id == "" { Null } else { parse_json(v.id).unwrap_or(Null) }),
         ("ts_ms", Double(v.ts_ms)),
         ("detail", Str(v.detail)),
       ]),
@@ -144,7 +153,7 @@ pub fn report_to_json(report : Report) -> String {
     ("latency", latency),
     ("violations", Arr(violations)),
     ("slow", Arr(slow)),
-  ]).to_json()
+  ])
 }
 
 ///|
@@ -207,8 +216,8 @@ pub fn report_to_markdown(report : Report) -> String {
       buf.write_char(';')
     }
     buf.write_string("\n\n")
-    buf.write_string("| Severity | Frame | Time (ms) | Kind | Detail |\n")
-    buf.write_string("| --- | ---: | ---: | --- | --- |\n")
+    buf.write_string("| Severity | Frame | Time (ms) | ID | Kind | Detail |\n")
+    buf.write_string("| --- | ---: | ---: | --- | --- | --- |\n")
     for v in report.violations {
       buf.write_string("| ")
       buf.write_string(severity_of(v.kind))
@@ -216,6 +225,8 @@ pub fn report_to_markdown(report : Report) -> String {
       buf.write_string(v.frame.to_string())
       buf.write_string(" | ")
       buf.write_string(v.ts_ms.to_string())
+      buf.write_string(" | ")
+      write_md_cell(v.id, buf)
       buf.write_string(" | ")
       write_md_cell(v.kind, buf)
       buf.write_string(" | ")

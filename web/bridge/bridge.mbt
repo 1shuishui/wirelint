@@ -1,54 +1,7 @@
 ///|
 /// Browser JS/WASM bridge for WireLint.
-/// Compiles the real MoonBit analyzer to a zero-dependency ES module
+/// Compiles the analyzer to WASM-GC and a fallback ES module
 /// exporting `analyze_session(...) -> String` (JSON).
-
-///|
-fn split_csv(text : String) -> Array[String] {
-  let out : Array[String] = []
-  let buf = StringBuilder()
-  let mut has_chars = false
-  for c in text {
-    if c == ',' || c == '\n' {
-      if has_chars {
-        let s = trim_ws(buf.to_string())
-        if s.length() > 0 {
-          out.push(s)
-        }
-        buf.reset()
-        has_chars = false
-      }
-    } else {
-      buf.write_char(c)
-      has_chars = true
-    }
-  }
-  if has_chars {
-    let s = trim_ws(buf.to_string())
-    if s.length() > 0 {
-      out.push(s)
-    }
-  }
-  out
-}
-
-///|
-fn trim_ws(text : String) -> String {
-  let chars = text.to_array()
-  let mut start = 0
-  let mut end = chars.length()
-  while start < end && (chars[start] == ' ' || chars[start] == '\t') {
-    start = start + 1
-  }
-  while end > start && (chars[end - 1] == ' ' || chars[end - 1] == '\t') {
-    end = end - 1
-  }
-  let buf = StringBuilder()
-  for i = start; i < end; i = i + 1 {
-    buf.write_char(chars[i])
-  }
-  buf.to_string()
-}
 
 ///|
 /// Analyze a JSONL session log with rule DSL text and custom config.
@@ -63,9 +16,10 @@ pub fn analyze_session(
   heartbeat_gap_ms : Double,
   heartbeat_methods_csv : String,
   slow_top_n : Int32,
+  relaxed_rpc : Int32,
 ) -> String {
   let defaults = @lib.default_config()
-  let hb_methods = split_csv(heartbeat_methods_csv)
+  let hb_methods = @lib.parse_heartbeat_methods(heartbeat_methods_csv)
   let cfg : @lib.Config = {
     timeout_ms: if timeout_ms >= 0.0 {
       timeout_ms
@@ -86,31 +40,7 @@ pub fn analyze_session(
   }
   let (frames, parse_issues) = @lib.parse_jsonl(log_text)
   let (ruleset, rule_errors) = @lib.parse_rules(rules_text)
-  let report = @lib.analyze(frames, cfg, ruleset)
-  let (errors, warnings) = @lib.severity_counts(report)
-  let violations_json : Array[@lib.Value] = []
-  for v in report.violations {
-    violations_json.push(
-      @lib.doc([
-        ("kind", Str(v.kind)),
-        ("severity", Str(@lib.severity_of(v.kind))),
-        ("frame", Int(v.frame)),
-        ("ts_ms", Double(v.ts_ms)),
-        ("detail", Str(v.detail)),
-      ]),
-    )
-  }
-  let slow_json : Array[@lib.Value] = []
-  for c in report.slow {
-    slow_json.push(
-      @lib.doc([
-        ("id", Str(c.id)),
-        ("method", Str(c.method_name)),
-        ("frame", Int(c.frame)),
-        ("latency_ms", Double(c.latency_ms)),
-      ]),
-    )
-  }
+  let report = @lib.analyze(frames, cfg, ruleset, strict_rpc=relaxed_rpc != 1)
   let kinds_json : Array[@lib.Value] = []
   for pair in @lib.kind_counts(report) {
     kinds_json.push(
@@ -142,28 +72,7 @@ pub fn analyze_session(
       ]),
     )
   }
-  let l = report.latency
-  let latency_json = @lib.doc([
-    ("count", Int(l.count)),
-    ("min_ms", Double(l.min_ms)),
-    ("avg_ms", Double(l.avg_ms)),
-    ("p50_ms", Double(l.p50_ms)),
-    ("p95_ms", Double(l.p95_ms)),
-    ("p99_ms", Double(l.p99_ms)),
-    ("max_ms", Double(l.max_ms)),
-  ])
-  let report_doc = @lib.doc([
-    ("frames", Int(report.frames)),
-    ("errors", Int(errors)),
-    ("warnings", Int(warnings)),
-    ("requests", Int(report.requests)),
-    ("responses", Int(report.responses)),
-    ("error_responses", Int(report.error_responses)),
-    ("notifications", Int(report.notifications)),
-    ("latency", latency_json),
-    ("violations", Arr(violations_json)),
-    ("slow", Arr(slow_json)),
-  ])
+  let report_doc = @lib.report_value(report)
   @lib.doc([
     ("report", report_doc),
     ("kind_counts", Arr(kinds_json)),
@@ -176,7 +85,8 @@ pub fn analyze_session(
     ),
     ("text", Str(@lib.report_to_text(report))),
     ("markdown", Str(@lib.report_to_markdown(report))),
-    ("report_json", Str(@lib.report_to_json(report))),
+    ("report_json", Str(report_doc.to_json())),
+    ("rule_count", Int(ruleset.rules.length())),
     ("frames_meta", Arr(frames_meta)),
   ]).to_json()
 }

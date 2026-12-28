@@ -1,5 +1,25 @@
 import { analyze_session } from "./wirelint.js";
 
+async function loadAnalyzer() {
+  try {
+    const embedded = document.getElementById("wasm-data");
+    const bytes = embedded
+      ? Uint8Array.from(atob(embedded.textContent), c => c.charCodeAt(0))
+      : await (await fetch("./wirelint.wasm")).arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(bytes, {}, {
+      builtins: ["js-string"], importedStringConstants: "_",
+    });
+    return instance.exports.analyze_session;
+  } catch (error) {
+    console.warn("WASM-GC unavailable, using the MoonBit JS backend.", error);
+    return analyze_session;
+  }
+}
+
+const analyze = await loadAnalyzer();
+document.querySelector(".local").textContent =
+  "本地分析 · MoonBit " + (analyze === analyze_session ? "JS" : "WASM-GC");
+
 const PRESETS = {
   incident: {
     name: "交易会话事故",
@@ -218,6 +238,18 @@ function showToast(msg) {
 }
 
 function runAnalysis() {
+  clearTimeout(debounceTimer);
+  const invalid = [els.cfgTimeout, els.cfgHbGap, els.cfgSlowN].find(input => !input.validity.valid);
+  for (const id of ["btn-copy-md", "btn-dl-md", "btn-copy-raw", "btn-dl-json", "compare", "policy-any", "policy-errors"]) {
+    $(id).disabled = Boolean(invalid);
+  }
+  if (invalid) {
+    pause();
+    els.ciVerdict.textContent = "参数无效";
+    els.ciVerdict.className = "verdict-badge num-error";
+    invalid.reportValidity();
+    return;
+  }
   const logText = els.logEditor.value;
   const rulesText = els.rulesEditor.value;
   const timeout = Number(els.cfgTimeout.value);
@@ -227,18 +259,19 @@ function runAnalysis() {
 
   const options = [
     rulesText,
-    Number.isFinite(timeout) ? timeout : 5000,
-    Number.isFinite(hbGap) ? hbGap : 30000,
+    timeout,
+    hbGap,
     hbMethods,
-    Number.isFinite(slowN) ? Math.trunc(slowN) : 10
+    slowN,
+    $("relaxed-rpc").checked ? 1 : 0,
   ];
   const t0 = performance.now();
-  const rawJson = analyze_session(logText, ...options);
+  const rawJson = analyze(logText, ...options);
   const elapsed = performance.now() - t0;
 
   state.lastResult = JSON.parse(rawJson);
   if (state.preset === "incident" && logText === repairedLog) {
-    const before = JSON.parse(analyze_session(PRESETS.incident.log, ...options)).report;
+    const before = JSON.parse(analyze(PRESETS.incident.log, ...options)).report;
     const after = state.lastResult.report;
     $("source").textContent = `修复样例 · 违约 ${before.violations.length} → ${after.violations.length}`;
   }
@@ -310,11 +343,8 @@ function renderAll() {
   // Pills & alerts
   els.frameCountPill.textContent = `${r.frames} 帧`;
   els.violationsPill.textContent = `${r.violations.length} 条违约`;
-  const trimmedRules = els.rulesEditor.value
-    .split("\n")
-    .filter((ln) => ln.trim() && !ln.trim().startsWith("#")).length;
   els.rulesStatusPill.textContent =
-    trimmedRules > 0 ? `${trimmedRules} 条规则` : "仅内置检查";
+    res.rule_count > 0 ? `${res.rule_count} 条规则` : "仅内置检查";
 
   if (issueCount > 0) {
     els.parseIssuesBar.classList.remove("hidden");
@@ -540,7 +570,7 @@ function renderTimeline() {
         <div class="v-top">
           <div class="v-meta">
             <span class="sev-tag ${v.severity}">${v.severity}</span>
-            <span class="v-kind">${escapeHtml(v.kind)}</span>
+            <span class="v-kind">${escapeHtml(v.kind)}${v.id != null ? " · id " + escapeHtml(JSON.stringify(v.id)) : ""}</span>
           </div>
           <span class="v-frame-link">Frame #${v.frame} @ ${tsStr} →</span>
         </div>
@@ -560,7 +590,7 @@ function renderSlowest() {
     return;
   }
   const maxLat = Math.max(...slow.map((c) => Math.max(c.latency_ms, 0)), 1);
-  const budget = Number(els.cfgTimeout.value) || 5000;
+  const budget = Number(els.cfgTimeout.value);
   els.slowList.innerHTML = slow
     .map((c) => {
       const pct = Math.max(3, Math.min(100, (Math.max(c.latency_ms, 0) / maxLat) * 100));
@@ -615,6 +645,8 @@ function syncFrameFilterChips() {
 function loadPreset(key) {
   const p = PRESETS[key];
   if (!p) return;
+  pendingLog?.abort();
+  pendingRules?.abort();
   state.preset = key;
   $("compare").hidden = key !== "incident";
   $("compare").textContent = "查看修复后";
@@ -629,6 +661,7 @@ function loadPreset(key) {
   els.cfgHbGap.value = String(p.hbGap);
   els.cfgHbMethods.value = p.hbMethods;
   els.cfgSlowN.value = String(p.slowN);
+  $("relaxed-rpc").checked = false;
   document.querySelectorAll(".preset-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.preset === key);
   });
@@ -669,23 +702,57 @@ function downloadFile(filename, content, mime) {
   showToast(`已下载 ${filename}`);
 }
 
+let pendingLog;
+let pendingRules;
+
+function readLocal(file, onText) {
+  const reader = new FileReader();
+  reader.onerror = () => showToast("文件读取失败，请检查文件是否可用");
+  reader.onload = () => {
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(reader.result);
+    } catch {
+      showToast("文件编码无效，请使用 UTF-8");
+      return;
+    }
+    onText(text);
+  };
+  reader.readAsArrayBuffer(file);
+  return reader;
+}
+
 function handleFile(file) {
   if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
+  pendingLog?.abort();
+  pendingLog = readLocal(file, text => {
+    const preset = PRESETS[state.preset];
+    if (preset && els.rulesEditor.value === preset.rules) els.rulesEditor.value = "";
+    if (preset && els.cfgTimeout.value === String(preset.timeout)) els.cfgTimeout.value = "5000";
+    if (preset && els.cfgHbGap.value === String(preset.hbGap)) els.cfgHbGap.value = "30000";
+    if (preset && els.cfgHbMethods.value === preset.hbMethods) els.cfgHbMethods.value = "ping,heartbeat,keepalive";
     resetFilters();
     customSource(file.name);
-    els.logEditor.value = String(reader.result || "");
-
-    state.selectedFrame = null;
-    els.frameDrawer.classList.add("hidden");
+    els.logEditor.value = text;
     runAnalysis();
     showToast(`已离线加载 ${file.name}`);
-  };
-  reader.readAsText(file);
+  });
 }
 
 // Event bindings
+$("load-rules").onclick = () => $("rules-file").click();
+$("rules-file").onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  pendingRules?.abort();
+  pendingRules = readLocal(file, text => {
+    els.rulesEditor.value = text;
+    runAnalysis();
+    showToast(`已载入规则 ${file.name}`);
+  });
+  e.target.value = "";
+};
+els.rulesEditor.addEventListener("input", () => pendingRules?.abort());
 document.querySelectorAll(".preset-btn").forEach((btn) => {
   btn.addEventListener("click", () => loadPreset(btn.dataset.preset));
 });
@@ -756,6 +823,7 @@ els.slowList.addEventListener("click", (e) => {
 });
 
 $("btn-clear-rules").addEventListener("click", () => {
+  pendingRules?.abort();
   els.rulesEditor.value = "";
   runAnalysis();
   showToast("已清空规则（当前仅运行内置检查）");
@@ -764,6 +832,7 @@ $("btn-clear-rules").addEventListener("click", () => {
 document.querySelectorAll("[data-raw-fmt]").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.rawFmt = btn.dataset.rawFmt;
+    $("btn-dl-json").textContent = state.rawFmt === "json" ? "下载 .json" : "下载 .txt";
     $("raw-fmt-json").classList.toggle("active", state.rawFmt === "json");
     $("raw-fmt-text").classList.toggle("active", state.rawFmt === "text");
     renderRawOutput();
@@ -788,7 +857,9 @@ $("btn-copy-raw").addEventListener("click", () => {
 
 $("btn-dl-json").addEventListener("click", () => {
   if (state.lastResult) {
-    downloadFile("wirelint-report.json", els.rawOutput.textContent, "application/json;charset=utf-8");
+    const json = state.rawFmt === "json";
+    downloadFile(json ? "wirelint-report.json" : "wirelint-report.txt", els.rawOutput.textContent,
+      json ? "application/json;charset=utf-8" : "text/plain;charset=utf-8");
   }
 });
 
@@ -800,6 +871,7 @@ function scheduleRun() {
 }
 
 for (const input of [
+  $("relaxed-rpc"),
   els.logEditor,
   els.rulesEditor,
   els.cfgTimeout,
@@ -832,6 +904,12 @@ window.addEventListener("drop", (e) => {
 
 // The replay reads the same frame metadata and findings as the report.
 const advice = {
+  invalid_frame: ["JSON-RPC 消息格式错误", "检查版本、参数类型、请求 ID，以及响应中的 result 和 error。"],
+  duplicate_request_id: ["请求 ID 在途复用", "等待上一条请求完成，或使用独立的请求 ID。"],
+  response_without_request: ["响应缺少对应请求", "按 ID 和传输方向核对抓包起点。"],
+  timestamp_regression: ["时间戳回退", "检查日志合并顺序与两端时钟。"],
+  seq_duplicate: ["序号重复", "核对重发记录及去重策略。"],
+  seq_regression: ["消息乱序", "检查到达顺序及重连后的序号重置规则。"],
   require_before: ["缺少前置操作", "检查发送顺序，先执行规则要求的前置操作。"],
   require_ok_before: ["鉴权尚未成功", "等待成功响应后再发送依赖该操作的请求。"],
   seq_gap: ["消息序列缺失", "检查断线重连和漏发记录，从最后一个连续序号补拉。"],
@@ -1114,7 +1192,10 @@ function customSource(name) {
   document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
 }
 
-els.logEditor.addEventListener("input", () => customSource("自定义日志"));
+els.logEditor.addEventListener("input", () => {
+  pendingLog?.abort();
+  customSource("自定义日志");
+});
 $("compare").onclick = () => {
   const repair = els.logEditor.value !== repairedLog;
   els.logEditor.value = repair ? repairedLog : PRESETS.incident.log;

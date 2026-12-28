@@ -1,0 +1,4 @@
+{"ts":0,"dir":"out","payload":{"jsonrpc":"2.0","id":4,"method":"textDocument/hover","params":{"textDocument":{"uri":"file:///demo.mbt"},"position":{"line":1,"character":3}}}}
+{"ts":12,"dir":"in","payload":{"jsonrpc":"2.0","id":4,"result":null,"error":{"code":-32603,"message":"Internal error"}}}
+{"ts":14,"dir":"in","payload":{"jsonrpc":"2.0","id":4,"result":null}}
+{"ts":16,"dir":"in","payload":{"jsonrpc":"2.0","id":"4","result":null}}

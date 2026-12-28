@@ -2,7 +2,7 @@
 package "1shuishui/wirelint/web/bridge"
 
 // Values
-pub fn analyze_session(String, String, Double, Double, String, Int32) -> String
+pub fn analyze_session(String, String, Double, Double, String, Int32, Int32) -> String
 
 // Errors
 

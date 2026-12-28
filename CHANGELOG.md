@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- Validate JSON-RPC by default in the CLI and browser. Use `--relaxed-rpc`
+  for older logs or `strict_rpc=true` in library code.
+- Accept JSON state machines, retain typed violation IDs in JSON and
+  support CI budgets with `--max-violations`. Strict input rejects empty logs.
+- Run the workbench on WASM-GC with a JS fallback and compare both engines
+  against the native CLI on six fixtures and randomized batches.
+- Parse JSONL frames incrementally and evaluate rules in the same pass
+  to reduce peak memory use on large CLI inputs.
+
 ## 0.2.0
 
 - Full-featured native CLI (`cmd/main`) supporting file / stdin (`-`)

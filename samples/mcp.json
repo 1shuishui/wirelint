@@ -1,0 +1,13 @@
+{
+  "initial": "connected",
+  "transitions": [
+    {"method":"initialize","dir":"out","from":"connected","to":"starting"},
+    {"event":"on_ok","method":"initialize","dir":"in","from":"starting","to":"ready"},
+    {"event":"on_error","method":"initialize","dir":"in","from":"starting","to":"connected"},
+    {"method":"notifications/initialized","dir":"out","from":"ready","to":"active"},
+    {"method":"tools/*","dir":"out","from":"active","to":"active"}
+  ],
+  "rules": [
+    "expect tools/call params.name exists dir=out"
+  ]
+}

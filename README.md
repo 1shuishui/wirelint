@@ -43,7 +43,9 @@ moon test --target all
 
 ## 检查项
 
-每份日志表示一个连接。报告的帧号对应原始 JSONL 行号（从 1 开始，计入空行和坏行），`frames` 只统计解析成功的帧。默认兼容省略协议版本的消息。使用示例规则 `expect * jsonrpc == "2.0"` 可检查请求、通知和响应的版本，包括批量消息。
+每份日志表示一个连接。报告的帧号对应原始 JSONL 行号（从 1 开始，计入空行和坏行），`frames` 只统计解析成功的帧。CLI 和网页默认逐项检查 JSON-RPC 2.0，包括批量消息。版本必须为字符串 `"2.0"`，方法名须非空，参数须为对象或数组。错误响应须含整数 `code` 和字符串 `message`。不合规的消息会报告 `invalid_frame`，不会消耗在途请求或触发状态跳转。旧日志可使用 `--relaxed-rpc` 或勾选「兼容旧版 RPC」。库接口沿用兼容模式，传入 `strict_rpc=true` 开启相同检查。
+
+JSON 报告的 `violations[].id` 保留数字与字符串的区别，无关联 ID 时为 `null`。无法识别请求的标准错误响应允许 `id: null`，只计入响应统计。超过安全整数范围的数字 ID 应改用字符串。
 
 WebSocket 控制事件使用顶层 `type` 字段，独立于 JSON-RPC 方法。运行 `moon run cmd/main -- samples/control.jsonl --fail-on never` 可复现以下诊断：
 
@@ -57,8 +59,44 @@ WebSocket 控制事件使用顶层 `type` 字段，独立于 JSON-RPC 方法。�
 - **超时** `timeout`（可配阈值）+ **延迟分位统计**（min / avg / p50 / p95 / p99 / max）+ **最慢调用 Top N**（id/方法/帧号/耗时）
 - **错误响应统计** `error_responses`：汇总返回 JSON-RPC `error` 的响应数
 - **心跳断档** `heartbeat_gap`（心跳方法与间隔可配）
-- **非法帧** `invalid_frame`（含空 batch `[]`、`id: null`/非标 id 类型、`result`/`error`/`method` 冲突帧）、**时间戳倒退** `timestamp_regression`
+- **非法帧** `invalid_frame`（含空 batch `[]`、请求的空值或非标 id 类型、`result`/`error`/`method` 冲突帧）、**时间戳倒退** `timestamp_regression`
 - 批量帧（JSON-RPC batch 数组）自动展开；数字 id 与字符串 id 严格区分（`1` ≠ `"1"`）；双向请求按方向配对
+
+## 复现样例
+
+以下为合成的协议测试数据。每条命令都可以在仓库根目录单独执行。
+
+```bash
+moon run cmd/main -- samples/clean.jsonl -r samples/rules.txt --strict-input
+moon run cmd/main -- samples/sequence.jsonl -r samples/rules.txt --fail-on never
+moon run cmd/main -- samples/mcp.jsonl -r samples/mcp.json --fail-on never -f markdown
+moon run cmd/main -- samples/lsp.jsonl --fail-on never -f json
+```
+
+| 样例 | 预期结果 |
+| --- | --- |
+| clean | 10 帧，零违约，正常关闭 |
+| sequence | 第 2 行跳号，第 3 行重复，第 4 行时间戳和序号回退，重连后基线重置 |
+| mcp | 第 2 行握手完成前列出工具，第 7 行耗时 6170 ms，第 8 行请求无响应 |
+| lsp | 第 2 行响应同时出现 result 和 error，第 3 行正确配对，第 4 行字符串 ID 与数字 ID 不匹配 |
+
+## JSON 状态机
+
+`-r` 和网页「导入规则」自动识别 JSON 与文本规则。以下配置要求在初始化成功后才能调用工具。完整握手与失败重试见 [mcp.json](samples/mcp.json)。
+
+```json
+{
+  "initial": "connected",
+  "transitions": [
+    {"method":"initialize","from":"connected","to":"starting","dir":"out"},
+    {"event":"on_ok","method":"initialize","from":"starting","to":"ready","dir":"in"},
+    {"method":"tools/*","from":"ready","to":"ready","dir":"out"}
+  ],
+  "rules": ["expect tools/call params.name exists dir=out"]
+}
+```
+
+`event` 默认为 `on`。响应事件可用 `on_ok` 或 `on_error`，此时 `dir` 表示响应方向。`rules` 中每项是一条文本规则。库调用者也可直接构造 `RuleSet` 传给 `analyze`。
 
 ## 状态机规则 DSL
 
@@ -88,6 +126,8 @@ max_gap tick 5000 dir=in
 
 ## 命令行 CLI 用法
 
+`--max-violations N` 默认值为 0。只有计数超过 N 才返回 1，`--fail-on errors` 只统计错误，`--fail-on never` 跳过违约门禁。`--strict-input` 遇到空日志、解析问题或规则语法错误时返回 2，优先于违约门禁。
+
 ```bash
 # 校验本地 JSONL 日志与规则文件（有违约退出码 1）
 moon run cmd/main -- samples/session.jsonl --rules samples/rules.txt
@@ -109,6 +149,7 @@ let (report, issues, rule_errors) = @wirelint.analyze_jsonl(
   log_text,
   rules_text,
   @wirelint.default_config(),
+  strict_rpc=true,
 )
 println(@wirelint.report_to_text(report)) // 人读报告（含 error/warning 分级与 p50/p95/p99 延迟）
 println(@wirelint.report_to_markdown(report)) // Markdown 事故摘要
@@ -123,11 +164,11 @@ let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 与 
 样例会话的报告节选：
 
 ```
-[frame 1 @ 0 ms] error require_before: method "trade.place" sent before required "auth"
+[frame 1 @ 0 ms] error require_before [id 1]: method "trade.place" sent before required "auth"
 [frame 9 @ 500 ms] warning seq_gap: params.seq jumped 102 -> 105 (missing 2)
-[frame 12 @ 9000 ms] warning timeout: request id 4 (order.query, frame 11) took 8300 ms > 5000 ms
-[frame 13 @ 9100 ms] error duplicate_response: duplicate response for id 4
-[frame 14 @ 9200 ms] error orphan_request: request id 5 (order.cancel, out) never got a response
+[frame 12 @ 9000 ms] warning timeout [id 4]: request id 4 (order.query, frame 11) took 8300 ms > 5000 ms
+[frame 13 @ 9100 ms] error duplicate_response [id 4]: duplicate response for id 4
+[frame 14 @ 9200 ms] error orphan_request [id 5]: request id 5 (order.cancel, out) never got a response
 [frame 15 @ 60000 ms] warning heartbeat_gap: heartbeat "ping" (out) gap 59400 ms since frame 10 > 30000 ms
 ```
 
@@ -138,7 +179,7 @@ let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 与 
 
 ## 离线 Web 诊断工作台
 
-仓库自带由真实 MoonBit 引擎编译驱动的离线诊断网页（`web/`，详见 [docs/web-host.md](docs/web-host.md)）：
+浏览器优先运行 MoonBit WASM-GC 引擎，缺少 WASM-GC 或 JS 字符串内建支持时使用 MoonBit JS 版本。两种引擎均在本地处理日志（`web/`，详见 [docs/web-host.md](docs/web-host.md)）：
 
 - **在线体验**：[https://1shuishui.github.io/wirelint/](https://1shuishui.github.io/wirelint/)（日志 100% 本地浏览器计算，不上传服务器）
 - **单文件离线演示**：直接用浏览器双击打开 `web/standalone.html`（无需联网、无需本地服务器），内置 5 个场景（交易会话事故、鉴权失败与恢复、心跳失联、正常会话、2000 帧压测）。点击播放可按帧序回放，选择异常后可查看原始帧。在交易场景点击「查看修复后」，同一套规则会对修复样例重新计算，默认违约数从 6 降到 0。工作台支持拖拽 `.jsonl` 日志、在线改规则 DSL、点击违约定位高亮原帧、切换 CI 门禁策略（`Any` / `ErrorsOnly`）以及一键导出 Markdown / JSON 报告。
@@ -154,7 +195,8 @@ let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 与 
 moon check --deny-warn
 moon test --target all
 moon build --target native --release cmd/main
-./scripts/build-web.sh
+bash scripts/build-web.sh
+node scripts/test-parity.mjs  # Node.js 24，核对三端报告及 CLI 退出码
 ```
 
 MIT License。零第三方依赖。

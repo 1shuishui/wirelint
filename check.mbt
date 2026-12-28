@@ -17,6 +17,21 @@ pub(all) struct Config {
 }
 
 ///|
+/// Parse the same comma- or newline-delimited setting in the CLI and browser.
+pub fn parse_heartbeat_methods(text : String) -> Array[String] {
+  let methods : Array[String] = []
+  for line in split_lines(text) {
+    for item in line.split(",") {
+      let name = item.trim().to_owned()
+      if name != "" {
+        methods.push(name)
+      }
+    }
+  }
+  methods
+}
+
+///|
 pub fn default_config() -> Config {
   {
     timeout_ms: 5000.0,
@@ -29,6 +44,8 @@ pub fn default_config() -> Config {
 ///|
 pub(all) struct Violation {
   kind : String
+  /// Canonical JSON id, or an empty string for events without an id.
+  id : String
   /// 1-based frame number the violation is pinned to.
   frame : Int32
   ts_ms : Double
@@ -130,14 +147,36 @@ fn compute_latency_stats(calls : Array[SlowCall]) -> LatencyStats {
 }
 
 ///|
+fn frame_id(frame : Frame) -> String {
+  match frame.payload.get_field("id") {
+    Some(id) if is_valid_rpc_id(id) => id.to_json()
+    _ => ""
+  }
+}
+
+///|
 /// Analyze a frame stream. Violations are sorted by frame
 /// number so the report reads along the timeline.
 pub fn analyze(
   frames : Array[Frame],
   config : Config,
   ruleset : RuleSet,
+  strict_rpc~ : Bool = false,
+) -> Report {
+  analyze_stream(frames.iter(), config, ruleset, strict_rpc)
+}
+
+///|
+fn analyze_stream(
+  frames : Iter[Frame],
+  config : Config,
+  ruleset : RuleSet,
+  strict_rpc : Bool,
 ) -> Report {
   let violations : Array[Violation] = []
+  let rule_violations : Array[Violation] = []
+  let visit = rule_checker(ruleset, rule_violations)
+  let mut count = 0
   let pending : Map[String, Pending] = Map([])
   let completed_ids : Map[String, Bool] = Map([])
   let calls : Array[SlowCall] = []
@@ -152,15 +191,39 @@ pub fn analyze(
     hb_set.set(m, true)
   }
   let hb_state : Map[String, (Double, Int32)] = Map([])
+  fn heartbeat(
+    frame : Frame,
+    name : String,
+    id : String,
+    channel : String,
+  ) -> Unit {
+    let dir = frame.dir.name()
+    let key = channel + "|" + dir + "|" + name
+    if hb_state.get(key) is Some((last_ts, last_frame)) {
+      let gap = frame.ts_ms - last_ts
+      if gap > config.heartbeat_gap_ms {
+        violations.push({
+          kind: "heartbeat_gap",
+          id,
+          frame: frame.index,
+          ts_ms: frame.ts_ms,
+          detail: "heartbeat \"\{name}\" (\{dir}) gap \{gap} ms since frame \{last_frame} > \{config.heartbeat_gap_ms} ms",
+        })
+      }
+    }
+    hb_state.set(key, (frame.ts_ms, frame.index))
+  }
   // Track the oldest unanswered ping in each direction. RFC 6455
   // allows one pong to acknowledge several outstanding pings.
   let pings : Map[String, Frame] = Map([])
   let directions = ["in", "out"]
   let mut closed = false
   for frame in frames {
+    count += 1
     if frame.ts_ms < prev_ts {
       violations.push({
         kind: "timestamp_regression",
+        id: frame_id(frame),
         frame: frame.index,
         ts_ms: frame.ts_ms,
         detail: "timestamp moved backwards by " +
@@ -176,6 +239,7 @@ pub fn analyze(
         frame.ts_ms - ping.ts_ms > config.heartbeat_gap_ms {
         violations.push({
           kind: "pong_timeout",
+          id: "",
           frame: ping.index,
           ts_ms: ping.ts_ms,
           detail: dir +
@@ -186,12 +250,22 @@ pub fn analyze(
         pings.remove(dir)
       }
     }
+    if closed && frame.control != "close" && frame.control != "disconnect" {
+      violations.push({
+        kind: "data_after_close",
+        id: frame_id(frame),
+        frame: frame.index,
+        ts_ms: frame.ts_ms,
+        detail: "message after connection close",
+      })
+    }
     match frame.control {
       "close" | "disconnect" => {
         let abnormal_code = frame.payload.get_field("code") is Some(Int(1006))
         if abnormal_code || (frame.control == "disconnect" && !closed) {
           violations.push({
             kind: "abnormal_disconnect",
+            id: "",
             frame: frame.index,
             ts_ms: frame.ts_ms,
             detail: "connection lost without a normal close handshake",
@@ -202,30 +276,38 @@ pub fn analyze(
         continue
       }
       "ping" => {
+        heartbeat(frame, "ping", "", "ws")
         if !pings.contains(frame.dir.name()) {
           pings.set(frame.dir.name(), frame)
         }
         continue
       }
       "pong" => {
+        heartbeat(frame, "pong", "", "ws")
         pings.remove(frame.dir.opposite().name())
         continue
       }
       _ => ()
     }
-    if closed {
-      violations.push({
-        kind: "data_after_close",
-        frame: frame.index,
-        ts_ms: frame.ts_ms,
-        detail: "application data after connection close",
-      })
-    }
-    for msg in classify(frame.payload) {
+    for (msg, item) in frame_items(frame.payload) {
+      if strict_rpc && rpc_problem(item, msg) is Some(problem) {
+        violations.push({
+          kind: "invalid_frame",
+          id: msg.id,
+          frame: frame.index,
+          ts_ms: frame.ts_ms,
+          detail: problem,
+        })
+        continue
+      }
+      if !ruleset.rules.is_empty() {
+        visit(frame, msg, item)
+      }
       match msg.kind {
         Invalid =>
           violations.push({
             kind: "invalid_frame",
+            id: msg.id,
             frame: frame.index,
             ts_ms: frame.ts_ms,
             detail: "payload is not a JSON-RPC request/response/notification",
@@ -237,6 +319,7 @@ pub fn analyze(
           if pending.contains(key) {
             violations.push({
               kind: "duplicate_request_id",
+              id: msg.id,
               frame: frame.index,
               ts_ms: frame.ts_ms,
               detail: "request id " +
@@ -260,6 +343,10 @@ pub fn analyze(
           if msg.is_error {
             error_responses = error_responses + 1
           }
+          // An error with an unknown request id (JSON-RPC section 5) cannot be paired.
+          if msg.id == "null" {
+            continue
+          }
           let key = frame.dir.opposite().name() + "|" + msg.id
           match pending.get(key) {
             Some(p) => {
@@ -275,6 +362,7 @@ pub fn analyze(
               if latency > config.timeout_ms {
                 violations.push({
                   kind: "timeout",
+                  id: msg.id,
                   frame: frame.index,
                   ts_ms: frame.ts_ms,
                   detail: "request id " +
@@ -295,6 +383,7 @@ pub fn analyze(
               if completed_ids.contains(key) {
                 violations.push({
                   kind: "duplicate_response",
+                  id: msg.id,
                   frame: frame.index,
                   ts_ms: frame.ts_ms,
                   detail: "duplicate response for id " + msg.id,
@@ -302,6 +391,7 @@ pub fn analyze(
               } else {
                 violations.push({
                   kind: "response_without_request",
+                  id: msg.id,
                   frame: frame.index,
                   ts_ms: frame.ts_ms,
                   detail: "response id " + msg.id + " has no matching request",
@@ -311,38 +401,14 @@ pub fn analyze(
         }
       }
       if msg.method_name.length() > 0 && hb_set.contains(msg.method_name) {
-        let key = frame.dir.name() + "|" + msg.method_name
-        match hb_state.get(key) {
-          Some((last_ts, last_frame)) => {
-            let gap = frame.ts_ms - last_ts
-            if gap > config.heartbeat_gap_ms {
-              violations.push({
-                kind: "heartbeat_gap",
-                frame: frame.index,
-                ts_ms: frame.ts_ms,
-                detail: "heartbeat \"" +
-                msg.method_name +
-                "\" (" +
-                frame.dir.name() +
-                ") gap " +
-                gap.to_string() +
-                " ms since frame " +
-                last_frame.to_string() +
-                " > " +
-                config.heartbeat_gap_ms.to_string() +
-                " ms",
-              })
-            }
-            hb_state.set(key, (frame.ts_ms, frame.index))
-          }
-          None => hb_state.set(key, (frame.ts_ms, frame.index))
-        }
+        heartbeat(frame, msg.method_name, msg.id, "rpc")
       }
     }
   }
   pending.each(fn(_k, p) {
     violations.push({
       kind: "orphan_request",
+      id: p.id,
       frame: p.frame,
       ts_ms: p.ts_ms,
       detail: "request id " +
@@ -354,7 +420,7 @@ pub fn analyze(
       ") never got a response",
     })
   })
-  for v in apply_rules(frames, ruleset) {
+  for v in rule_violations {
     violations.push(v)
   }
   violations.sort_by(fn(a, b) {
@@ -381,7 +447,7 @@ pub fn analyze(
     slow.push(calls[i])
   }
   {
-    frames: frames.length(),
+    frames: count,
     requests,
     responses,
     error_responses,
@@ -399,10 +465,12 @@ pub fn analyze_jsonl(
   log_text : String,
   rules_text : String,
   config : Config,
+  strict_rpc~ : Bool = false,
 ) -> (Report, Array[ParseIssue], Array[String]) {
-  let (frames, issues) = parse_jsonl(log_text)
+  let issues : Array[ParseIssue] = []
+  let frames = jsonl_frames(log_text, issues)
   let (ruleset, rule_errors) = parse_rules(rules_text)
-  (analyze(frames, config, ruleset), issues, rule_errors)
+  (analyze_stream(frames, config, ruleset, strict_rpc), issues, rule_errors)
 }
 
 ///|
@@ -449,17 +517,19 @@ pub(all) enum FailOn {
 
 ///|
 /// Process exit code for CI gates under a chosen failure policy.
-pub fn exit_code_with(report : Report, policy : FailOn) -> Int32 {
-  match policy {
-    Any => if report.violations.length() > 0 { 1 } else { 0 }
-    ErrorsOnly => {
-      let (errors, _) = severity_counts(report)
-      if errors > 0 {
-        1
-      } else {
-        0
-      }
-    }
+pub fn exit_code_with(
+  report : Report,
+  policy : FailOn,
+  max_violations~ : Int32 = 0,
+) -> Int32 {
+  let count = match policy {
+    Any => report.violations.length()
+    ErrorsOnly => severity_counts(report).0
+  }
+  if count > max_violations {
+    1
+  } else {
+    0
   }
 }
 

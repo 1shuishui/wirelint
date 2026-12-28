@@ -6,9 +6,15 @@ cd "$ROOT_DIR"
 
 moon build --release --target js web/bridge
 cp _build/js/release/build/web/bridge/bridge.js web/wirelint.js
+moon build --release --target wasm-gc web/bridge
+cp _build/wasm-gc/release/build/web/bridge/bridge.wasm web/wirelint.wasm
 
 python3 - <<'PY'
+import base64
 import re
+
+with open("web/wirelint.wasm", "rb") as f:
+    wasm = base64.b64encode(f.read()).decode("ascii")
 
 with open("web/index.html", "r", encoding="utf-8") as f:
     html = f.read()
@@ -36,7 +42,7 @@ app_inline = re.sub(
     app,
 )
 
-bundle_js = f"(() => {{\n{engine_inline}\n{app_inline}\n}})();"
+bundle_js = f"(async () => {{\n{engine_inline}\n{app_inline}\n}})();"
 bundle_js = bundle_js.replace("</script", "<\\/script")
 
 standalone = html.replace(
@@ -44,7 +50,7 @@ standalone = html.replace(
     f"<style>\n{css}\n</style>",
 ).replace(
     '<script type="module" src="./app.js"></script>',
-    f"<script>\n{bundle_js}\n</script>",
+    f'<script type="application/octet-stream" id="wasm-data">{wasm}</script>\n<script>\n{bundle_js}\n</script>',
 )
 
 with open("web/standalone.html", "w", encoding="utf-8") as f:

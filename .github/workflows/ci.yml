@@ -30,20 +30,25 @@ jobs:
           moon fmt
           git diff --exit-code
 
-      - name: Build (native CLI, wasm, js web bundle)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build (native CLI, wasm, wasm-gc and js web bundle)
         run: |
           moon build --target native --release cmd/main
           moon build --target wasm
           bash scripts/build-web.sh
+
+      - name: Compare native, WASM-GC and JS reports for samples and randomized batches
+        run: node scripts/test-parity.mjs
 
       - name: Test (all targets)
         run: |
           moon test --target all
 
       - name: Test (release mode)
-        run: |
-          moon test --target native --release
-          moon test --target wasm --release
+        run: moon test --target all --release
 
       - name: Smoke test CLI & exit codes
         run: |

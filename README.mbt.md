@@ -30,7 +30,7 @@ moon build --target native --release cmd/main
 test "detect auth-before-trade, seq gap, timeout, and graded CI gate" {
   let log =
     #|{"ts":0,"dir":"out","payload":{"jsonrpc":"2.0","id":1,"method":"trade.place"}}
-    #|{"ts":40,"dir":"in","payload":{"jsonrpc":"2.0","id":1,"error":{"code":-32000}}}
+    #|{"ts":40,"dir":"in","payload":{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"not authed"}}}
     #|{"ts":100,"dir":"out","payload":{"jsonrpc":"2.0","id":2,"method":"auth","params":{"token":"ok"}}}
     #|{"ts":160,"dir":"in","payload":{"jsonrpc":"2.0","id":2,"result":{"ok":true}}}
     #|{"ts":200,"dir":"out","payload":{"jsonrpc":"2.0","id":3,"method":"trade.place"}}
@@ -48,6 +48,7 @@ test "detect auth-before-trade, seq gap, timeout, and graded CI gate" {
     log,
     rules,
     @wirelint.default_config(),
+    strict_rpc=true,
   )
   assert_eq(issues.length(), 0)
   assert_eq(rule_errors.length(), 0)
@@ -66,6 +67,12 @@ test "detect auth-before-trade, seq gap, timeout, and graded CI gate" {
   )
 }
 ```
+
+## Protocol validation
+
+The CLI and browser require JSON-RPC 2.0 by default. Use `--relaxed-rpc` for legacy envelopes. Library callers can opt in with `strict_rpc=true`. Invalid messages cannot complete a request or trigger a state transition. The browser runs WASM-GC with a JS fallback.
+
+Run `moon run cmd/main -- samples/mcp.jsonl -r samples/mcp.json --fail-on never` to reproduce a premature tool request, a 6170 ms call and an orphan request. The JSON state machine accepts `initial`, `transitions` (method, from, to, optional dir and event) and `rules` (DSL strings). Use `--max-violations N` to tolerate up to N events counted by the selected policy. With `--strict-input`, empty input, parsing issues and rule errors exit with code 2.
 
 ## CLI Usage
 
@@ -87,7 +94,7 @@ moon run cmd/main
 
 - **WebSocket control events**: use one connection per JSONL file. Top-level `type` values `ping`, `pong`, `close` and `disconnect` enable detection of missed pong deadlines, abnormal disconnects and data after close. Frame numbers refer to original source lines. Run `moon run cmd/main -- samples/control.jsonl --fail-on never` from the repository to reproduce all three.
 
-- **Stream-level RPC checks**: `orphan_request`, `duplicate_response`, `response_without_request`, `duplicate_request_id`, `timeout`, `heartbeat_gap`, `invalid_frame` (empty batch `[]`, `id: null`, conflicting `result`/`error`/`method`), `timestamp_regression`.
+- **Stream-level RPC checks**: `orphan_request`, `duplicate_response`, `response_without_request`, `duplicate_request_id`, `timeout`, `heartbeat_gap`, `invalid_frame` (empty batch `[]`, request `id: null`, conflicting `result`/`error`/`method`), `timestamp_regression`.
 - **Latency percentiles & metrics**: `min`, `avg`, `p50`, `p95`, `p99`, `max`, Top N slowest calls, and `error_responses` count.
 - **State-machine Rule DSL**: `initial`, `require`, `require_ok`, `on`, `on_ok`, `on_error`, `forbid`, `expect` (`exists`/`==`/`!=`), `seq ... monotonic [reset_on ...]`, `max_gap`, with `dir=in|out`, prefix wildcards (`trade.*`), and comma-separated state lists.
 - **Flexible JSONL ingestion**: epoch ms, auto-scaled epoch seconds, RFC 3339 / ISO-8601 timestamps, case-insensitive direction aliases, nested JSON string payloads, UTF-8 BOM stripping, and fault-tolerant per-line `ParseIssue` reporting.

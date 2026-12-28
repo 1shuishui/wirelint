@@ -1,0 +1,8 @@
+{"ts":0,"dir":"out","payload":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"demo","version":"1"}}}}
+{"ts":5,"dir":"out","payload":{"jsonrpc":"2.0","id":2,"method":"tools/list"}}
+{"ts":8,"dir":"in","payload":{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"Not initialized"}}}
+{"ts":20,"dir":"in","payload":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"demo","version":"1"}}}}
+{"ts":21,"dir":"out","payload":{"jsonrpc":"2.0","method":"notifications/initialized"}}
+{"ts":30,"dir":"out","payload":{"jsonrpc":"2.0","id":"slow","method":"tools/call","params":{"name":"search","arguments":{"query":"MoonBit"}}}}
+{"ts":6200,"dir":"in","payload":{"jsonrpc":"2.0","id":"slow","result":{"content":[{"type":"text","text":"OK"}]}}}
+{"ts":6300,"dir":"out","payload":{"jsonrpc":"2.0","id":"lost","method":"tools/call","params":{"name":"lookup","arguments":{}}}}

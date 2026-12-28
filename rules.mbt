@@ -141,13 +141,102 @@ fn strip_dir_option(
 }
 
 ///|
-/// Parse rule DSL text. Returns the rule set plus error strings
-/// (with line numbers) for lines that do not parse.
+/// Parse either the line DSL or a JSON state machine.
 pub fn parse_rules(text : String) -> (RuleSet, Array[String]) {
+  let lines = split_lines(text).collect()
+  for line in lines {
+    let first = trim(line)
+    if first == "" {
+      continue
+    }
+    if first.has_prefix("{") {
+      return parse_machine(lines.join("\n"))
+    }
+    break
+  }
+  parse_rule_lines(lines)
+}
+
+///|
+fn parse_machine(text : String) -> (RuleSet, Array[String]) {
+  guard parse_json(text) is Some(config) && config is Doc(fields) else {
+    return (empty_rules(), ["invalid JSON state machine"])
+  }
+  let errors : Array[String] = []
+  let rules : Array[Rule] = []
+  let mut initial = "initial"
+  let seen : Map[String, Bool] = Map([])
+  for (key, value) in fields {
+    if seen.contains(key) {
+      errors.push("duplicate state machine key: " + key)
+      continue
+    }
+    seen.set(key, true)
+    match (key, value) {
+      ("initial", Str(name)) if trim(name) != "" => initial = name
+      ("transitions", Arr(items)) =>
+        for i, item in items {
+          match parse_transition(item) {
+            Ok(rule) => rules.push(rule)
+            Err(msg) => errors.push("transitions[\{i}]: " + msg)
+          }
+        }
+      ("rules", Arr(items)) =>
+        for i, item in items {
+          if item is Str(line) {
+            let (parsed, issues) = parse_rule_lines([line])
+            if parsed.rules.length() == 1 && issues.is_empty() {
+              rules.push(parsed.rules[0])
+              continue
+            }
+          }
+          errors.push("rules[\{i}]: expected a single DSL rule")
+        }
+      _ => errors.push("unknown or invalid state machine field: " + key)
+    }
+  }
+  if !seen.contains("rules") && !seen.contains("transitions") {
+    errors.push("expected transitions or rules array")
+  }
+  ({ initial_state: initial, rules, }, errors)
+}
+
+///|
+fn parse_transition(item : Value) -> Result[Rule, String] {
+  guard item is Doc(fields) else { return Err("expected an object") }
+  let parts : Map[String, String] = Map([])
+  for (key, value) in fields {
+    match key {
+      "method" | "from" | "to" | "dir" | "event" => ()
+      _ => return Err("unknown field: " + key)
+    }
+    guard value is Str(s) && trim(s) != "" && !parts.contains(key) else {
+      return Err("invalid or duplicate field: " + key)
+    }
+    parts.set(key, s)
+  }
+  guard parts.get("method") is Some(pattern) &&
+    parts.get("from") is Some(source) &&
+    parts.get("to") is Some(target) else {
+    return Err("method, from and to are required")
+  }
+  let dir = parts.get("dir").unwrap_or("")
+  if dir != "" && dir != "in" && dir != "out" {
+    return Err("dir must be in or out")
+  }
+  match parts.get("event").unwrap_or("on") {
+    "on" => Ok(Transition(pattern, source, target, dir))
+    "on_ok" => Ok(ResponseOkTransition(pattern, source, target, dir))
+    "on_error" => Ok(ResponseErrorTransition(pattern, source, target, dir))
+    _ => Err("event must be on, on_ok or on_error")
+  }
+}
+
+///|
+fn parse_rule_lines(lines : Array[String]) -> (RuleSet, Array[String]) {
   let mut initial = "initial"
   let rules : Array[Rule] = []
   let errors : Array[String] = []
-  let lines = split_lines(text)
   for li = 0; li < lines.length(); li = li + 1 {
     let line = trim(lines[li])
     if line.length() == 0 || line.to_array()[0] == '#' {
@@ -305,29 +394,13 @@ fn state_matches(pattern : String, state : String) -> Bool {
 }
 
 ///|
-fn frame_items(payload : Value) -> Array[(RpcMessage, Value)] {
-  match payload {
-    Arr(items) =>
-      if items.length() == 0 {
-        [(classify_one(payload), payload)]
-      } else {
-        let out : Array[(RpcMessage, Value)] = []
-        for item in items {
-          out.push((classify_one(item), item))
-        }
-        out
-      }
-    _ => [(classify_one(payload), payload)]
-  }
-}
-
-///|
 fn check_expect_rule(
   path : String,
   op : FieldOp,
   expected : Value,
   method_name : String,
   item_payload : Value,
+  id : String,
   frame : Frame,
   violations : Array[Violation],
 ) -> Unit {
@@ -341,6 +414,7 @@ fn check_expect_rule(
             kind: "field_assertion_failed",
             frame: frame.index,
             ts_ms: frame.ts_ms,
+            id,
             detail: "method \"" +
             method_name +
             "\" missing required field \"" +
@@ -356,6 +430,7 @@ fn check_expect_rule(
               kind: "field_assertion_failed",
               frame: frame.index,
               ts_ms: frame.ts_ms,
+              id,
               detail: "method \"" +
               method_name +
               "\" field \"" +
@@ -371,6 +446,7 @@ fn check_expect_rule(
             kind: "field_assertion_failed",
             frame: frame.index,
             ts_ms: frame.ts_ms,
+            id,
             detail: "method \"" +
             method_name +
             "\" missing field \"" +
@@ -388,6 +464,7 @@ fn check_expect_rule(
               kind: "field_assertion_failed",
               frame: frame.index,
               ts_ms: frame.ts_ms,
+              id,
               detail: "method \"" +
               method_name +
               "\" field \"" +
@@ -408,11 +485,31 @@ fn check_expect_rule(
 pub fn apply_rules(
   frames : Array[Frame],
   ruleset : RuleSet,
+  strict_rpc~ : Bool = false,
 ) -> Array[Violation] {
   let violations : Array[Violation] = []
   if ruleset.rules.length() == 0 {
     return violations
   }
+  let visit = rule_checker(ruleset, violations)
+  for frame in frames {
+    if frame.control == "" {
+      for (msg, item) in frame_items(frame.payload) {
+        if !strict_rpc || rpc_problem(item, msg) is None {
+          visit(frame, msg, item)
+        }
+      }
+    }
+  }
+  violations
+}
+
+///|
+/// Keep session state between frames without retaining the parsed log.
+fn rule_checker(
+  ruleset : RuleSet,
+  violations : Array[Violation],
+) -> (Frame, RpcMessage, Value) -> Unit {
   let mut state = ruleset.initial_state
   let seen_methods : Map[String, Bool] = Map([])
   let seen_ok_methods : Map[String, Bool] = Map([])
@@ -425,310 +522,305 @@ pub fn apply_rules(
     seq_last.push(-1.0e18)
     gap_last_ts.push(-1.0e18)
   }
-  for frame in frames {
-    if frame.control != "" {
-      continue
-    }
-    let entries = frame_items(frame.payload)
-    for entry in entries {
-      let msg = entry.0
-      let item_payload = entry.1
-      // Track request/response correlation for on_ok / on_error / require_ok
-      match msg.kind {
-        Request => {
-          let key = frame.dir.name() + "|" + msg.id
-          if !pending_req.contains(key) {
-            pending_req.set(key, msg.method_name)
-          }
-        }
-        Response => {
-          let req_dir = frame.dir.opposite().name()
-          let key = req_dir + "|" + msg.id
-          match pending_req.get(key) {
-            Some(req_method) => {
-              pending_req.remove(key)
-              if !msg.is_error {
-                seen_ok_methods.set(req_method, true)
-                seen_ok_methods.set(req_dir + "|" + req_method, true)
-              }
-              // Evaluate response-triggered transitions (on_ok / on_error)
-              let mut covered = false
-              let mut matched_to = ""
-              let mut matched_exact = false
-              for rule in ruleset.rules {
-                match rule {
-                  ResponseOkTransition(pattern, from_state, to_state, rule_dir) =>
-                    if !msg.is_error &&
-                      dir_matches(rule_dir, frame.dir) &&
-                      method_matches(pattern, req_method) {
-                      covered = true
-                      if state_matches(from_state, state) {
-                        let exact = from_state != "*"
-                        if matched_to.length() == 0 || (exact && !matched_exact) {
-                          matched_to = to_state
-                          matched_exact = exact
-                        }
-                      }
-                    }
-                  ResponseErrorTransition(
-                    pattern,
-                    from_state,
-                    to_state,
-                    rule_dir,
-                  ) =>
-                    if msg.is_error &&
-                      dir_matches(rule_dir, frame.dir) &&
-                      method_matches(pattern, req_method) {
-                      covered = true
-                      if state_matches(from_state, state) {
-                        let exact = from_state != "*"
-                        if matched_to.length() == 0 || (exact && !matched_exact) {
-                          matched_to = to_state
-                          matched_exact = exact
-                        }
-                      }
-                    }
-                  _ => ()
-                }
-              }
-              if covered {
-                if matched_to.length() > 0 {
-                  state = matched_to
-                } else {
-                  let resp_tag = if msg.is_error { "error" } else { "ok" }
-                  violations.push({
-                    kind: "illegal_transition",
-                    frame: frame.index,
-                    ts_ms: frame.ts_ms,
-                    detail: resp_tag +
-                    " response for \"" +
-                    req_method +
-                    "\" not allowed in state \"" +
-                    state +
-                    "\"",
-                  })
-                }
-              }
-            }
-            None => ()
-          }
-        }
-        _ => ()
-      }
-      // Protocol version assertions also cover responses without a method.
-      if msg.kind == Response {
-        for rule in ruleset.rules {
-          if rule is ExpectField("*", "jsonrpc", op, expected, dir) &&
-            dir_matches(dir, frame.dir) {
-            check_expect_rule(
-              "jsonrpc", op, expected, "response", item_payload, frame, violations,
-            )
-          }
+  fn(frame, msg, item_payload) {
+    // Track request/response correlation for on_ok / on_error / require_ok
+    match msg.kind {
+      Request => {
+        let key = frame.dir.name() + "|" + msg.id
+        if !pending_req.contains(key) {
+          pending_req.set(key, msg.method_name)
         }
       }
-      // Method-bearing frames (Request / Notification)
-      if msg.method_name.length() > 0 {
-        for ri = 0; ri < ruleset.rules.length(); ri = ri + 1 {
-          match ruleset.rules[ri] {
-            RequireBefore(before, target, rule_dir) => {
-              let seen_key = if rule_dir.length() > 0 {
-                rule_dir + "|" + before
-              } else {
-                before
-              }
-              if dir_matches(rule_dir, frame.dir) &&
-                method_matches(target, msg.method_name) &&
-                msg.method_name != before &&
-                !seen_methods.contains(seen_key) {
-                violations.push({
-                  kind: "require_before",
-                  frame: frame.index,
-                  ts_ms: frame.ts_ms,
-                  detail: "method \"" +
-                  msg.method_name +
-                  "\" sent before required \"" +
-                  before +
-                  "\"",
-                })
+      Response => {
+        let req_dir = frame.dir.opposite().name()
+        let key = req_dir + "|" + msg.id
+        match pending_req.get(key) {
+          Some(req_method) => {
+            pending_req.remove(key)
+            if !msg.is_error {
+              seen_ok_methods.set("|" + req_method, true)
+              seen_ok_methods.set(req_dir + "|" + req_method, true)
+            }
+            // Evaluate response-triggered transitions (on_ok / on_error)
+            let mut covered = false
+            let mut matched_to = ""
+            let mut matched_exact = false
+            for rule in ruleset.rules {
+              match rule {
+                ResponseOkTransition(pattern, from_state, to_state, rule_dir) =>
+                  if !msg.is_error &&
+                    dir_matches(rule_dir, frame.dir) &&
+                    method_matches(pattern, req_method) {
+                    covered = true
+                    if state_matches(from_state, state) {
+                      let exact = from_state != "*"
+                      if matched_to.length() == 0 || (exact && !matched_exact) {
+                        matched_to = to_state
+                        matched_exact = exact
+                      }
+                    }
+                  }
+                ResponseErrorTransition(pattern, from_state, to_state, rule_dir) =>
+                  if msg.is_error &&
+                    dir_matches(rule_dir, frame.dir) &&
+                    method_matches(pattern, req_method) {
+                    covered = true
+                    if state_matches(from_state, state) {
+                      let exact = from_state != "*"
+                      if matched_to.length() == 0 || (exact && !matched_exact) {
+                        matched_to = to_state
+                        matched_exact = exact
+                      }
+                    }
+                  }
+                _ => ()
               }
             }
-            RequireOkBefore(before, target, rule_dir) => {
-              let seen_key = if rule_dir.length() > 0 {
-                rule_dir + "|" + before
+            if covered {
+              if matched_to.length() > 0 {
+                state = matched_to
               } else {
-                before
-              }
-              if dir_matches(rule_dir, frame.dir) &&
-                method_matches(target, msg.method_name) &&
-                msg.method_name != before &&
-                !seen_ok_methods.contains(seen_key) {
+                let resp_tag = if msg.is_error { "error" } else { "ok" }
                 violations.push({
-                  kind: "require_ok_before",
+                  kind: "illegal_transition",
                   frame: frame.index,
                   ts_ms: frame.ts_ms,
-                  detail: "method \"" +
-                  msg.method_name +
-                  "\" sent before \"" +
-                  before +
-                  "\" succeeded",
-                })
-              }
-            }
-            ForbidInState(pattern, forbid_state, rule_dir) =>
-              if dir_matches(rule_dir, frame.dir) &&
-                method_matches(pattern, msg.method_name) &&
-                state_matches(forbid_state, state) {
-                violations.push({
-                  kind: "forbidden_in_state",
-                  frame: frame.index,
-                  ts_ms: frame.ts_ms,
-                  detail: "method \"" +
-                  msg.method_name +
-                  "\" is forbidden in state \"" +
+                  id: msg.id,
+                  detail: resp_tag +
+                  " response for \"" +
+                  req_method +
+                  "\" not allowed in state \"" +
                   state +
                   "\"",
                 })
               }
-            ExpectField(pattern, path, op, expected, rule_dir) =>
-              if dir_matches(rule_dir, frame.dir) &&
-                method_matches(pattern, msg.method_name) {
-                check_expect_rule(
-                  path,
-                  op,
-                  expected,
-                  msg.method_name,
-                  item_payload,
-                  frame,
-                  violations,
-                )
-              }
-            MaxGap(gap_method, max_ms, rule_dir) =>
-              if dir_matches(rule_dir, frame.dir) &&
-                method_matches(gap_method, msg.method_name) {
-                let last = gap_last_ts[ri]
-                if last > -1.0e17 && frame.ts_ms - last > max_ms {
-                  violations.push({
-                    kind: "max_gap_exceeded",
-                    frame: frame.index,
-                    ts_ms: frame.ts_ms,
-                    detail: "method \"" +
-                    msg.method_name +
-                    "\" gap " +
-                    (frame.ts_ms - last).to_string() +
-                    " ms exceeds max_gap " +
-                    max_ms.to_string() +
-                    " ms",
-                  })
-                }
-                gap_last_ts[ri] = frame.ts_ms
-              }
-            SeqMonotonic(_, _, reset_on) =>
-              if reset_on.length() > 0 &&
-                method_matches(reset_on, msg.method_name) {
-                seq_last[ri] = -1.0e18
-              }
-            Transition(_, _, _, _)
-            | ResponseOkTransition(_, _, _, _)
-            | ResponseErrorTransition(_, _, _, _) => ()
+            }
           }
+          None => ()
         }
-        // transitions: if any transition rule covers this method,
-        // one of them must match the current state (exact match beats *)
-        let mut covered = false
-        let mut matched_to = ""
-        let mut matched_exact = false
-        for rule in ruleset.rules {
-          match rule {
-            Transition(pattern, from_state, to_state, rule_dir) =>
-              if dir_matches(rule_dir, frame.dir) &&
-                method_matches(pattern, msg.method_name) {
-                covered = true
-                if state_matches(from_state, state) {
-                  let exact = from_state != "*"
-                  if matched_to.length() == 0 || (exact && !matched_exact) {
-                    matched_to = to_state
-                    matched_exact = exact
-                  }
-                }
-              }
-            _ => ()
-          }
-        }
-        if covered {
-          if matched_to.length() > 0 {
-            state = matched_to
-          } else {
-            violations.push({
-              kind: "illegal_transition",
-              frame: frame.index,
-              ts_ms: frame.ts_ms,
-              detail: "method \"" +
-              msg.method_name +
-              "\" not allowed in state \"" +
-              state +
-              "\"",
-            })
-          }
-        }
-        seen_methods.set(msg.method_name, true)
-        seen_methods.set(frame.dir.name() + "|" + msg.method_name, true)
       }
-      // Sequence checks read the per-message payload (supports batch elements)
+      _ => ()
+    }
+    // Protocol version assertions also cover responses without a method.
+    if msg.kind == Response {
+      for rule in ruleset.rules {
+        if rule is ExpectField("*", "jsonrpc", op, expected, dir) &&
+          dir_matches(dir, frame.dir) {
+          check_expect_rule(
+            "jsonrpc",
+            op,
+            expected,
+            "response",
+            item_payload,
+            msg.id,
+            frame,
+            violations,
+          )
+        }
+      }
+    }
+    // Method-bearing frames (Request / Notification)
+    if msg.method_name.length() > 0 {
       for ri = 0; ri < ruleset.rules.length(); ri = ri + 1 {
         match ruleset.rules[ri] {
-          SeqMonotonic(path, rule_dir, _) =>
-            if dir_matches(rule_dir, frame.dir) {
-              match item_payload.get_path(path) {
-                Some(v) =>
-                  match v.as_double() {
-                    Some(seq) => {
-                      let last = seq_last[ri]
-                      if last > -1.0e17 {
-                        if seq == last {
-                          violations.push({
-                            kind: "seq_duplicate",
-                            frame: frame.index,
-                            ts_ms: frame.ts_ms,
-                            detail: path + " repeated value " + seq.to_string(),
-                          })
-                        } else if seq < last {
-                          violations.push({
-                            kind: "seq_regression",
-                            frame: frame.index,
-                            ts_ms: frame.ts_ms,
-                            detail: path +
-                            " went backwards " +
-                            last.to_string() +
-                            " -> " +
-                            seq.to_string(),
-                          })
-                        } else if seq > last + 1.0 {
-                          violations.push({
-                            kind: "seq_gap",
-                            frame: frame.index,
-                            ts_ms: frame.ts_ms,
-                            detail: path +
-                            " jumped " +
-                            last.to_string() +
-                            " -> " +
-                            seq.to_string() +
-                            " (missing " +
-                            (seq - last - 1.0).to_string() +
-                            ")",
-                          })
-                        }
-                      }
-                      seq_last[ri] = seq
-                    }
-                    None => ()
-                  }
-                None => ()
+          RequireBefore(before, target, rule_dir) => {
+            let seen_key = rule_dir + "|" + before
+            if dir_matches(rule_dir, frame.dir) &&
+              method_matches(target, msg.method_name) &&
+              msg.method_name != before &&
+              !seen_methods.contains(seen_key) {
+              violations.push({
+                kind: "require_before",
+                frame: frame.index,
+                ts_ms: frame.ts_ms,
+                id: msg.id,
+                detail: "method \"" +
+                msg.method_name +
+                "\" sent before required \"" +
+                before +
+                "\"",
+              })
+            }
+          }
+          RequireOkBefore(before, target, rule_dir) => {
+            let seen_key = rule_dir + "|" + before
+            if dir_matches(rule_dir, frame.dir) &&
+              method_matches(target, msg.method_name) &&
+              msg.method_name != before &&
+              !seen_ok_methods.contains(seen_key) {
+              violations.push({
+                kind: "require_ok_before",
+                frame: frame.index,
+                ts_ms: frame.ts_ms,
+                id: msg.id,
+                detail: "method \"" +
+                msg.method_name +
+                "\" sent before \"" +
+                before +
+                "\" succeeded",
+              })
+            }
+          }
+          ForbidInState(pattern, forbid_state, rule_dir) =>
+            if dir_matches(rule_dir, frame.dir) &&
+              method_matches(pattern, msg.method_name) &&
+              state_matches(forbid_state, state) {
+              violations.push({
+                kind: "forbidden_in_state",
+                frame: frame.index,
+                ts_ms: frame.ts_ms,
+                id: msg.id,
+                detail: "method \"" +
+                msg.method_name +
+                "\" is forbidden in state \"" +
+                state +
+                "\"",
+              })
+            }
+          ExpectField(pattern, path, op, expected, rule_dir) =>
+            if dir_matches(rule_dir, frame.dir) &&
+              method_matches(pattern, msg.method_name) {
+              check_expect_rule(
+                path,
+                op,
+                expected,
+                msg.method_name,
+                item_payload,
+                msg.id,
+                frame,
+                violations,
+              )
+            }
+          MaxGap(gap_method, max_ms, rule_dir) =>
+            if dir_matches(rule_dir, frame.dir) &&
+              method_matches(gap_method, msg.method_name) {
+              let last = gap_last_ts[ri]
+              if last > -1.0e17 && frame.ts_ms - last > max_ms {
+                violations.push({
+                  kind: "max_gap_exceeded",
+                  frame: frame.index,
+                  ts_ms: frame.ts_ms,
+                  id: msg.id,
+                  detail: "method \"" +
+                  msg.method_name +
+                  "\" gap " +
+                  (frame.ts_ms - last).to_string() +
+                  " ms exceeds max_gap " +
+                  max_ms.to_string() +
+                  " ms",
+                })
+              }
+              gap_last_ts[ri] = frame.ts_ms
+            }
+          SeqMonotonic(_, _, reset_on) =>
+            if reset_on.length() > 0 &&
+              method_matches(reset_on, msg.method_name) {
+              seq_last[ri] = -1.0e18
+            }
+          Transition(_, _, _, _)
+          | ResponseOkTransition(_, _, _, _)
+          | ResponseErrorTransition(_, _, _, _) => ()
+        }
+      }
+      // transitions: if any transition rule covers this method,
+      // one of them must match the current state (exact match beats *)
+      let mut covered = false
+      let mut matched_to = ""
+      let mut matched_exact = false
+      for rule in ruleset.rules {
+        match rule {
+          Transition(pattern, from_state, to_state, rule_dir) =>
+            if dir_matches(rule_dir, frame.dir) &&
+              method_matches(pattern, msg.method_name) {
+              covered = true
+              if state_matches(from_state, state) {
+                let exact = from_state != "*"
+                if matched_to.length() == 0 || (exact && !matched_exact) {
+                  matched_to = to_state
+                  matched_exact = exact
+                }
               }
             }
           _ => ()
         }
       }
+      if covered {
+        if matched_to.length() > 0 {
+          state = matched_to
+        } else {
+          violations.push({
+            kind: "illegal_transition",
+            frame: frame.index,
+            ts_ms: frame.ts_ms,
+            id: msg.id,
+            detail: "method \"" +
+            msg.method_name +
+            "\" not allowed in state \"" +
+            state +
+            "\"",
+          })
+        }
+      }
+      seen_methods.set("|" + msg.method_name, true)
+      seen_methods.set(frame.dir.name() + "|" + msg.method_name, true)
+    }
+    // Sequence checks read the per-message payload (supports batch elements)
+    for ri = 0; ri < ruleset.rules.length(); ri = ri + 1 {
+      match ruleset.rules[ri] {
+        SeqMonotonic(path, rule_dir, _) =>
+          if dir_matches(rule_dir, frame.dir) {
+            match item_payload.get_path(path) {
+              Some(v) =>
+                match v.as_double() {
+                  Some(seq) => {
+                    let last = seq_last[ri]
+                    if last > -1.0e17 {
+                      if seq == last {
+                        violations.push({
+                          kind: "seq_duplicate",
+                          frame: frame.index,
+                          ts_ms: frame.ts_ms,
+                          id: msg.id,
+                          detail: path + " repeated value " + seq.to_string(),
+                        })
+                      } else if seq < last {
+                        violations.push({
+                          kind: "seq_regression",
+                          frame: frame.index,
+                          ts_ms: frame.ts_ms,
+                          id: msg.id,
+                          detail: path +
+                          " went backwards " +
+                          last.to_string() +
+                          " -> " +
+                          seq.to_string(),
+                        })
+                      } else if seq > last + 1.0 {
+                        violations.push({
+                          kind: "seq_gap",
+                          frame: frame.index,
+                          ts_ms: frame.ts_ms,
+                          id: msg.id,
+                          detail: path +
+                          " jumped " +
+                          last.to_string() +
+                          " -> " +
+                          seq.to_string() +
+                          " (missing " +
+                          (seq - last - 1.0).to_string() +
+                          ")",
+                        })
+                      }
+                    }
+                    seq_last[ri] = seq
+                  }
+                  None => ()
+                }
+              None => ()
+            }
+          }
+        _ => ()
+      }
     }
   }
-  violations
 }

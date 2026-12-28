@@ -1,0 +1,10 @@
+{"ts":0,"dir":"out","type":"text","payload":{"jsonrpc":"2.0","id":"login","method":"auth"}}
+{"ts":10,"dir":"in","type":"text","payload":{"jsonrpc":"2.0","id":"login","result":{"ok":true}}}
+{"ts":12,"dir":"out","payload":{"jsonrpc":"2.0","id":2,"method":"subscribe"}}
+{"ts":24,"dir":"in","payload":{"jsonrpc":"2.0","id":2,"result":true}}
+{"ts":25,"dir":"in","payload":{"jsonrpc":"2.0","method":"tick","params":{"seq":1}}}
+{"ts":26,"dir":"in","payload":{"jsonrpc":"2.0","method":"tick","params":{"seq":2}}}
+{"ts":30,"dir":"out","type":"ping"}
+{"ts":36,"dir":"in","type":"pong"}
+{"ts":40,"dir":"out","type":"close","code":1000}
+{"ts":41,"dir":"in","type":"close","code":1000}

@@ -2,11 +2,11 @@
 package "1shuishui/wirelint"
 
 // Values
-pub fn analyze(Array[Frame], Config, RuleSet) -> Report
+pub fn analyze(Array[Frame], Config, RuleSet, strict_rpc? : Bool) -> Report
 
-pub fn analyze_jsonl(String, String, Config) -> (Report, Array[ParseIssue], Array[String])
+pub fn analyze_jsonl(String, String, Config, strict_rpc? : Bool) -> (Report, Array[ParseIssue], Array[String])
 
-pub fn apply_rules(Array[Frame], RuleSet) -> Array[Violation]
+pub fn apply_rules(Array[Frame], RuleSet, strict_rpc? : Bool) -> Array[Violation]
 
 pub fn classify(Value) -> Array[RpcMessage]
 
@@ -22,9 +22,11 @@ pub fn empty_rules() -> RuleSet
 
 pub fn exit_code(Report) -> Int32
 
-pub fn exit_code_with(Report, FailOn) -> Int32
+pub fn exit_code_with(Report, FailOn, max_violations? : Int32) -> Int32
 
 pub fn kind_counts(Report) -> Array[(String, Int32)]
+
+pub fn parse_heartbeat_methods(String) -> Array[String]
 
 pub fn parse_iso8601_ms(String) -> Double?
 
@@ -39,6 +41,8 @@ pub fn report_to_json(Report) -> String
 pub fn report_to_markdown(Report) -> String
 
 pub fn report_to_text(Report) -> String
+
+pub fn report_value(Report) -> Value
 
 pub fn severity_counts(Report) -> (Int32, Int32)
 
@@ -171,6 +175,7 @@ pub fn Value::unset_path(Self, String) -> Self
 
 pub(all) struct Violation {
   kind : String
+  id : String
   frame : Int32
   ts_ms : Double
   detail : String
