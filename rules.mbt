@@ -426,6 +426,9 @@ pub fn apply_rules(
     gap_last_ts.push(-1.0e18)
   }
   for frame in frames {
+    if frame.control != "" {
+      continue
+    }
     let entries = frame_items(frame.payload)
     for entry in entries {
       let msg = entry.0
@@ -511,6 +514,17 @@ pub fn apply_rules(
           }
         }
         _ => ()
+      }
+      // Protocol version assertions also cover responses without a method.
+      if msg.kind == Response {
+        for rule in ruleset.rules {
+          if rule is ExpectField("*", "jsonrpc", op, expected, dir) &&
+            dir_matches(dir, frame.dir) {
+            check_expect_rule(
+              "jsonrpc", op, expected, "response", item_payload, frame, violations,
+            )
+          }
+        }
       }
       // Method-bearing frames (Request / Notification)
       if msg.method_name.length() > 0 {

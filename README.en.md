@@ -7,6 +7,8 @@ Offline WebSocket / JSON-RPC message-stream violation checker. Feed it an export
 
 ## Installation
 
+Install [MoonBit](https://www.moonbitlang.com/download/) and verify moonc 1.0.0-rc3 or later with `moon version --all`.
+
 Add the library to an existing MoonBit module:
 
 ```bash
@@ -19,6 +21,8 @@ Or build the standalone native CLI from source:
 git clone https://github.com/1shuishui/wirelint.git
 cd wirelint
 moon build --target native --release cmd/main
+moon run cmd/main -- samples/session.jsonl -r samples/rules.txt --fail-on never
+moon test --target all
 ```
 
 ## Problem
@@ -26,6 +30,8 @@ moon build --target native --release cmd/main
 The hard bugs in long-connection integration are stream-level, not frame-level: requests that never get a response, duplicate response ids, business frames sent before auth, sequence jumps after reconnect, heartbeat gaps that get the client kicked. Eyeballing logs frame by frame is slow and misses things. WireLint validates the whole session as a protocol state machine and lists every violation with its frame number.
 
 ## Input
+
+Use one connection per file. Frame numbers are original JSONL line numbers, including skipped lines. Use `expect * jsonrpc == "2.0"` to require the version on requests, notifications and responses. Top-level `type` values `ping`, `pong`, `close` and `disconnect` represent WebSocket events. Run `moon run cmd/main -- samples/control.jsonl --fail-on never` to see a missing opposite-direction pong, an abnormal disconnect and data after close on lines 3, 4 and 5.
 
 One JSON object per line (JSONL):
 

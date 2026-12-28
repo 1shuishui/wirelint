@@ -7,6 +7,8 @@ WebSocket / JSON-RPC 消息流抓包与协议违约检查器。读导出的消�
 
 ## 安装
 
+安装 [MoonBit 工具链](https://www.moonbitlang.com/download/)，运行 `moon version --all` 确认 moonc 版本至少为 `1.0.0-rc3`。
+
 作为 MoonBit 库安装：
 
 ```bash
@@ -19,7 +21,11 @@ moon add 1shuishui/wirelint
 git clone https://github.com/1shuishui/wirelint.git
 cd wirelint
 moon build --target native --release cmd/main
+moon run cmd/main -- samples/session.jsonl -r samples/rules.txt --fail-on never
+moon test --target all
 ```
+
+样例应报告 6 项违约（3 个错误、3 个警告）。`--fail-on never` 方便演示。省略它时该样例返回 1。
 
 ## 解决什么问题
 
@@ -36,6 +42,14 @@ moon build --target native --release cmd/main
 字段别名：`ts`/`timestamp`/`time`（epoch 毫秒、秒级浮点自动缩放或 ISO-8601 字符串，如 `2026-01-01T08:00:00.500+08:00`），`dir`/`direction`（`in`/`out`、`send`/`recv`、`client`/`server`，大小写不敏感），`payload`/`data`/`message`（可以是对象，也可以是装着帧体的 JSON 字符串）。没有 payload 字段时整行即帧体。坏行不会中断分析，会作为 parse issue 单独报告。样例见 `samples/session.jsonl`。
 
 ## 检查项
+
+每份日志表示一个连接。报告的帧号对应原始 JSONL 行号（从 1 开始，计入空行和坏行），`frames` 只统计解析成功的帧。默认兼容省略协议版本的消息。使用示例规则 `expect * jsonrpc == "2.0"` 可检查请求、通知和响应的版本，包括批量消息。
+
+WebSocket 控制事件使用顶层 `type` 字段，独立于 JSON-RPC 方法。运行 `moon run cmd/main -- samples/control.jsonl --fail-on never` 可复现以下诊断：
+
+- 第 3 行的 `ping` 在 `--hb-gap`（默认 30000 毫秒）内没有收到反向 `pong`，报告 `pong_timeout`。仅在后续时间戳已超过期限时判定。
+- 第 4 行的 `disconnect` 之前没有 `close`，报告 `abnormal_disconnect`。关闭码 1006 也会触发该错误。
+- 第 5 行在连接关闭后传输数据，报告 `data_after_close`。
 
 - **孤儿请求** `orphan_request`：发了 id 没等到响应（定位到请求帧）
 - **重复响应** `duplicate_response`、**无请求响应** `response_without_request`

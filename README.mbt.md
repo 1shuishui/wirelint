@@ -7,6 +7,8 @@ A zero-dependency [MoonBit](https://www.moonbitlang.com) library, native CLI, an
 
 ## Installation
 
+Use moonc 1.0.0-rc3 or later. Check your compiler with `moon version --all`.
+
 Add the library to an existing MoonBit project:
 
 ```bash
@@ -82,6 +84,8 @@ moon run cmd/main
 ```
 
 ## Features
+
+- **WebSocket control events**: use one connection per JSONL file. Top-level `type` values `ping`, `pong`, `close` and `disconnect` enable detection of missed pong deadlines, abnormal disconnects and data after close. Frame numbers refer to original source lines. Run `moon run cmd/main -- samples/control.jsonl --fail-on never` from the repository to reproduce all three.
 
 - **Stream-level RPC checks**: `orphan_request`, `duplicate_response`, `response_without_request`, `duplicate_request_id`, `timeout`, `heartbeat_gap`, `invalid_frame` (empty batch `[]`, `id: null`, conflicting `result`/`error`/`method`), `timestamp_regression`.
 - **Latency percentiles & metrics**: `min`, `avg`, `p50`, `p95`, `p99`, `max`, Top N slowest calls, and `error_responses` count.

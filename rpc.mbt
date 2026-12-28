@@ -49,8 +49,10 @@ fn classify_one(payload : Value) -> RpcMessage {
         return { kind: Invalid, id: "", method_name: "", is_error: false, }
       }
       let mname = match payload.get_field("method") {
-        Some(Str(s)) => s
-        _ => ""
+        Some(Str(s)) if s.length() > 0 => s
+        Some(_) =>
+          return { kind: Invalid, id, method_name: "", is_error: false, }
+        None => ""
       }
       let has_result = match payload.get_field("result") {
         Some(_) => true
@@ -62,7 +64,7 @@ fn classify_one(payload : Value) -> RpcMessage {
       }
       if mname.length() > 0 && (has_result || has_error) {
         // Cannot be both a request/notification and a response
-        { kind: Invalid, id, method_name: mname, is_error: false, }
+        { kind: Invalid, id, method_name: "", is_error: false, }
       } else if mname.length() > 0 && id.length() > 0 {
         { kind: Request, id, method_name: mname, is_error: false, }
       } else if mname.length() > 0 {

@@ -33,8 +33,10 @@ pub fn Dir::opposite(self : Dir) -> Dir {
 
 ///|
 pub(all) struct Frame {
-  /// 1-based frame number in the log, used in reports.
+  /// Original 1-based JSONL line, including skipped lines.
   index : Int32
+  /// WebSocket control event, or the empty string for application data.
+  control : String
   /// Timestamp in milliseconds (epoch or relative).
   ts_ms : Double
   dir : Dir
@@ -203,8 +205,19 @@ pub fn parse_jsonl(text : String) -> (Array[Frame], Array[ParseIssue]) {
           Some(v) => v
           None => doc
         }
+        let control = match doc.get_field("type") {
+          Some(Str(kind)) => {
+            let name = to_lower_ascii(kind)
+            match name {
+              "ping" | "pong" | "close" | "disconnect" => name
+              _ => ""
+            }
+          }
+          _ => ""
+        }
         frames.push({
-          index: frames.length() + 1,
+          index: li + 1,
+          control,
           ts_ms: ts,
           dir,
           payload,

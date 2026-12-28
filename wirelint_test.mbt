@@ -21,6 +21,70 @@ fn run(log : String, rules : String) -> @wirelint.Report {
 }
 
 ///|
+test "WebSocket control frames do not enter RPC rules or counts" {
+  let log =
+    #|{"ts":0,"dir":"out","type":"Ping"}
+    #|{"ts":1,"dir":"in","type":"ping"}
+    #|{"ts":2,"dir":"out","type":"pong"}
+    #|{"ts":30000,"dir":"in","type":"pong"}
+    #|{"ts":30001,"type":"close"}
+    #|{"ts":30002,"type":"disconnect"}
+  let report = run(log, "require auth before *")
+  debug_inspect(kinds(report), content="\"\"")
+  debug_inspect(report.notifications, content="0")
+  debug_inspect(report.frames, content="6")
+}
+
+///|
+test "timeout uses opposite direction and original source lines" {
+  let log =
+    #|broken
+    #|
+    #|{"ts":0,"dir":"out","type":"ping"}
+    #|{"ts":1,"dir":"out","type":"pong"}
+    #|{"ts":30001,"type":"disconnect"}
+    #|{"ts":30002,"payload":{"method":"tick"}}
+  let report = run(log, "")
+  debug_inspect(
+    kinds(report),
+    content="\"pong_timeout@3,abnormal_disconnect@5,data_after_close@6\"",
+  )
+  debug_inspect(@wirelint.severity_counts(report), content="(2, 1)")
+  let abnormal =
+    #|{"ts":10,"type":"close","payload":{"code":1006}}
+  debug_inspect(kinds(run(abnormal, "")), content="\"abnormal_disconnect@1\"")
+  debug_inspect(kinds(run("{\"ts\":0,\"type\":\"ping\"}", "")), content="\"\"")
+}
+
+///|
+test "QuickCheck: paired calls preserve direction and source lines" {
+  @quickcheck.check((directions : Array[Bool]) => {
+    let log = StringBuilder()
+    for outgoing in directions {
+      let (src, dst) = if outgoing { ("out", "in") } else { ("in", "out") }
+      log.write_string("{\"dir\":\"\{src}\",\"id\":1,\"method\":\"m\"}\n\n")
+      log.write_string("{\"dir\":\"\{dst}\",\"id\":1,\"result\":null}\n")
+    }
+    let report = run(log.to_string(), "")
+    report.violations.length() == 0 &&
+    report.latency.count == directions.length()
+  })
+}
+
+///|
+test "version rule covers batch responses and malformed methods cannot complete calls" {
+  let log =
+    #|{"dir":"out","jsonrpc":"2.0","method":"auth","id":1}
+    #|{"dir":"in","payload":[{"id":1,"method":false,"result":true},{"id":1,"result":true}]}
+  let report = run(log, "expect * jsonrpc == \"2.0\"")
+  debug_inspect(report.responses, content="1")
+  debug_inspect(
+    kinds(report),
+    content="\"invalid_frame@2,field_assertion_failed@2\"",
+  )
+}
+
+///|
 test "clean session has no violations" {
   let log =
     #|{"ts":0,"dir":"out","payload":{"jsonrpc":"2.0","id":1,"method":"auth"}}
@@ -149,7 +213,7 @@ test "invalid frame and timestamp regression and parse issue" {
   )
   debug_inspect(
     kinds(report),
-    content="\"invalid_frame@1,timestamp_regression@2\"",
+    content="\"invalid_frame@1,timestamp_regression@3\"",
   )
   debug_inspect(issues.length(), content="1")
 }

@@ -81,6 +81,7 @@ pub(all) enum FieldOp {
 
 pub(all) struct Frame {
   index : Int32
+  control : String
   ts_ms : Double
   dir : Dir
   payload : Value

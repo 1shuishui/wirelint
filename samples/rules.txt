@@ -1,5 +1,6 @@
 # sample session rules
 initial connected
+expect * jsonrpc == "2.0"
 require auth before * dir=out
 on auth dir=out from connected to authed
 on subscribe dir=out from authed to streaming

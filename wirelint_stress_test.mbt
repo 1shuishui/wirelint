@@ -495,10 +495,10 @@ test "fuzz+property: 300 chaotic sessions with full rules preserve all invariant
       @wirelint.default_config(),
     )
     debug_inspect(rule_errors.length(), content="0")
-    // Invariant 1: frame bounds & timeline sort
+    // Source line numbers include corrupt lines skipped by the parser.
     let mut prev_frame = 0
     for v in report.violations {
-      debug_inspect(v.frame >= 1 && v.frame <= report.frames, content="true")
+      debug_inspect(v.frame >= 1 && v.frame <= n, content="true")
       debug_inspect(v.frame >= prev_frame, content="true")
       prev_frame = v.frame
     }

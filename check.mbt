@@ -152,6 +152,11 @@ pub fn analyze(
     hb_set.set(m, true)
   }
   let hb_state : Map[String, (Double, Int32)] = Map([])
+  // Track the oldest unanswered ping in each direction. RFC 6455
+  // allows one pong to acknowledge several outstanding pings.
+  let pings : Map[String, Frame] = Map([])
+  let directions = ["in", "out"]
+  let mut closed = false
   for frame in frames {
     if frame.ts_ms < prev_ts {
       violations.push({
@@ -165,6 +170,56 @@ pub fn analyze(
     }
     if frame.ts_ms > prev_ts {
       prev_ts = frame.ts_ms
+    }
+    for dir in directions {
+      if pings.get(dir) is Some(ping) &&
+        frame.ts_ms - ping.ts_ms > config.heartbeat_gap_ms {
+        violations.push({
+          kind: "pong_timeout",
+          frame: ping.index,
+          ts_ms: ping.ts_ms,
+          detail: dir +
+          " ping received no opposite-direction pong within " +
+          config.heartbeat_gap_ms.to_string() +
+          " ms",
+        })
+        pings.remove(dir)
+      }
+    }
+    match frame.control {
+      "close" | "disconnect" => {
+        let abnormal_code = frame.payload.get_field("code") is Some(Int(1006))
+        if abnormal_code || (frame.control == "disconnect" && !closed) {
+          violations.push({
+            kind: "abnormal_disconnect",
+            frame: frame.index,
+            ts_ms: frame.ts_ms,
+            detail: "connection lost without a normal close handshake",
+          })
+        }
+        closed = true
+        pings.clear()
+        continue
+      }
+      "ping" => {
+        if !pings.contains(frame.dir.name()) {
+          pings.set(frame.dir.name(), frame)
+        }
+        continue
+      }
+      "pong" => {
+        pings.remove(frame.dir.opposite().name())
+        continue
+      }
+      _ => ()
+    }
+    if closed {
+      violations.push({
+        kind: "data_after_close",
+        frame: frame.index,
+        ts_ms: frame.ts_ms,
+        detail: "application data after connection close",
+      })
     }
     for msg in classify(frame.payload) {
       match msg.kind {
@@ -357,6 +412,7 @@ pub fn severity_of(kind : String) -> String {
   match kind {
     "timeout"
     | "heartbeat_gap"
+    | "pong_timeout"
     | "timestamp_regression"
     | "seq_gap"
     | "seq_duplicate"
