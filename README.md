@@ -141,7 +141,7 @@ let json = @wirelint.report_to_json(report) // 工具/Web UI（含 severity 与 
 仓库自带由真实 MoonBit 引擎编译驱动的离线诊断网页（`web/`，详见 [docs/web-host.md](docs/web-host.md)）：
 
 - **在线体验**：[https://1shuishui.github.io/wirelint/](https://1shuishui.github.io/wirelint/)（日志 100% 本地浏览器计算，不上传服务器）
-- **单文件离线演示**：直接用浏览器双击打开 `web/standalone.html`（无需联网、无需本地服务器），内置 4 个典型演示场景（交易会话事故、鉴权失败与恢复、洁净通过会话、2000 帧压测），支持拖拽 `.jsonl` 日志、在线改规则 DSL、点击违约定位高亮原帧、切换 CI 门禁策略（`Any` / `ErrorsOnly`）以及一键导出 Markdown / JSON 报告。
+- **单文件离线演示**：直接用浏览器双击打开 `web/standalone.html`（无需联网、无需本地服务器），内置 5 个场景（交易会话事故、鉴权失败与恢复、心跳失联、正常会话、2000 帧压测）。点击播放可按帧序回放，选择异常后可查看原始帧。在交易场景点击「查看修复后」，同一套规则会对修复样例重新计算，默认违约数从 6 降到 0。工作台支持拖拽 `.jsonl` 日志、在线改规则 DSL、点击违约定位高亮原帧、切换 CI 门禁策略（`Any` / `ErrorsOnly`）以及一键导出 Markdown / JSON 报告。
 - **从 MoonBit 源码重新构建**：
 
 ```bash

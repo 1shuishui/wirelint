@@ -120,7 +120,7 @@ JSON-RPC runtimes (e.g. moonjrpc) handle sending/receiving; WireLint does no tra
 An interactive offline diagnostic workbench compiled directly from the MoonBit engine lives in `web/` (see `docs/web-host.md`):
 
 - **Live online demo**: [https://1shuishui.github.io/wirelint/](https://1shuishui.github.io/wirelint/) (100% browser-local execution, zero data uploaded)
-- **Zero-server offline demo**: double-click `web/standalone.html` in any browser — includes 4 built-in presets (trading incident, auth failure & recovery, clean session, 2000-frame stress test), drag-and-drop `.jsonl` loading, live rule DSL editing, click-to-highlight frame navigation, `Any`/`ErrorsOnly` CI gate toggle, and Markdown/JSON export.
+- **Zero-server offline demo**: double-click `web/standalone.html` in any browser — includes frame-by-frame playback, a before/after comparison for the trading incident, five presets (trading incident, auth failure & recovery, lost heartbeat, clean session, 2000-frame stress test), drag-and-drop `.jsonl` loading, live rule DSL editing, click-to-highlight frame navigation, `Any`/`ErrorsOnly` CI gate toggle, and Markdown/JSON export.
 - **Rebuild from MoonBit source**:
 
 ```bash

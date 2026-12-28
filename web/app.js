@@ -31,6 +31,16 @@ seq params.seq monotonic dir=in reset_on reconnect`,
       `{"ts":60000,"dir":"out","payload":{"jsonrpc":"2.0","method":"ping"}}`,
     ].join("\n"),
   },
+  heartbeat: {
+    timeout: 5000, hbGap: 30000, hbMethods: "ping", slowN: 10, rules: "",
+    log: [
+      '{"ts":0,"dir":"out","type":"ping"}',
+      '{"ts":30,"dir":"in","type":"pong"}',
+      '{"ts":100,"dir":"out","type":"ping"}',
+      '{"ts":30200,"dir":"in","type":"disconnect"}',
+      '{"ts":30210,"dir":"out","payload":{"jsonrpc":"2.0","method":"tick"}}',
+    ].join("\n"),
+  },
   authRecovery: {
     name: "鉴权失败与恢复",
     timeout: 3000,
@@ -113,6 +123,20 @@ seq result.seq monotonic dir=in`,
     })(),
   },
 };
+
+// Same session after authentication, ordered ticks, timely replies and heartbeat.
+const corrected = PRESETS.incident.log.split("\n").map(line => JSON.parse(line));
+const [trade, response] = corrected.splice(0, 2);
+trade.ts = 185;
+response.ts = 195;
+response.payload = { jsonrpc: "2.0", id: 1, result: { ok: true } };
+corrected.splice(2, 0, trade, response);
+corrected[8].payload.params.seq = 103;
+corrected[11].ts = 850;
+corrected.splice(12, 1);
+corrected.splice(13, 0, { ts: 9300, dir: "in", payload: { jsonrpc: "2.0", id: 5, result: true } });
+corrected[14].ts = 15000;
+const repairedLog = corrected.map(frame => JSON.stringify(frame)).join("\n");
 
 const state = {
   preset: "incident",
@@ -201,19 +225,27 @@ function runAnalysis() {
   const hbMethods = els.cfgHbMethods.value;
   const slowN = Number(els.cfgSlowN.value);
 
-  const t0 = performance.now();
-  const rawJson = analyze_session(
-    logText,
+  const options = [
     rulesText,
     Number.isFinite(timeout) ? timeout : 5000,
     Number.isFinite(hbGap) ? hbGap : 30000,
     hbMethods,
     Number.isFinite(slowN) ? Math.trunc(slowN) : 10
-  );
+  ];
+  const t0 = performance.now();
+  const rawJson = analyze_session(logText, ...options);
   const elapsed = performance.now() - t0;
 
   state.lastResult = JSON.parse(rawJson);
+  if (state.preset === "incident" && logText === repairedLog) {
+    const before = JSON.parse(analyze_session(PRESETS.incident.log, ...options)).report;
+    const after = state.lastResult.report;
+    $("source").textContent = `修复样例 · 违约 ${before.violations.length} → ${after.violations.length}`;
+  }
   state.lastElapsedMs = elapsed;
+  state.selectedFrame = null;
+  els.frameDrawer.classList.add("hidden");
+  resetTrace();
   renderAll();
 }
 
@@ -240,7 +272,7 @@ function renderAll() {
   const issueCount = res.parse_issues.length;
   const ruleErrCount = res.rule_errors.length;
   els.statParseSummary.textContent =
-    (issueCount === 0 ? "解析零坏行" : `解析告警 ${issueCount} 处`) +
+    (issueCount === 0 ? "日志解析正常" : `解析告警 ${issueCount} 处`) +
     " · " +
     (ruleErrCount === 0 ? "规则语法正常" : `规则语法错误 ${ruleErrCount} 处`);
 
@@ -264,7 +296,10 @@ function renderAll() {
 
   const exitCode =
     state.policy === "errors" ? res.exit_code_errors : res.exit_code_any;
-  if (exitCode === 0) {
+  if (!r.frames || ruleErrCount || issueCount) {
+    els.ciVerdict.textContent = !r.frames ? "无有效帧" : "请检查输入";
+    els.ciVerdict.className = "verdict-badge num-warn";
+  } else if (exitCode === 0) {
     els.ciVerdict.textContent = "PASS · exit 0";
     els.ciVerdict.className = "verdict-badge verdict-pass";
   } else {
@@ -314,11 +349,7 @@ function renderAll() {
 function renderFrames() {
   const res = state.lastResult;
   if (!res) return;
-  const byFrame = new Map();
-  for (const v of res.report.violations) {
-    if (!byFrame.has(v.frame)) byFrame.set(v.frame, []);
-    byFrame.get(v.frame).push(v);
-  }
+  const byFrame = state.issuesByFrame;
 
   const q = state.frameSearch.trim().toLowerCase();
   let items = res.frames_meta;
@@ -398,6 +429,9 @@ function renderFrames() {
 }
 
 function selectFrame(frameIndex, scroll = true) {
+  pause();
+  const index = events.findIndex(event => event.frame.index === frameIndex);
+  if (index >= 0) showEvent(index);
   state.selectedFrame = frameIndex;
   // Switch to inspector tab if currently in editor
   if (state.leftTab !== "inspector") {
@@ -482,9 +516,10 @@ function renderTimeline() {
   }
 
   if (res.report.violations.length === 0) {
+    const incomplete = res.parse_issues.length || res.rule_errors.length || !res.report.frames;
     els.timelineList.innerHTML = `<div class="empty-state">
-      <h3>零违约 · 会话完全健康</h3>
-      <p>已校验 ${res.report.frames} 帧（${res.report.requests} 次请求、${res.report.responses} 次响应），全部通过协议与状态机规则。</p>
+      <h3>${incomplete ? "请检查日志和规则" : "未发现协议违约"}</h3>
+      <p>已校验 ${res.report.frames} 帧（${res.report.requests} 次请求、${res.report.responses} 次响应）。</p>
     </div>`;
     return;
   }
@@ -581,6 +616,10 @@ function loadPreset(key) {
   const p = PRESETS[key];
   if (!p) return;
   state.preset = key;
+  $("compare").hidden = key !== "incident";
+  $("compare").textContent = "查看修复后";
+  $("source").textContent = "";
+  resetFilters();
   state.selectedFrame = null;
   state.violationFilter = "all";
   els.frameDrawer.classList.add("hidden");
@@ -634,8 +673,10 @@ function handleFile(file) {
   if (!file) return;
   const reader = new FileReader();
   reader.onload = () => {
+    resetFilters();
+    customSource(file.name);
     els.logEditor.value = String(reader.result || "");
-    document.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("active"));
+
     state.selectedFrame = null;
     els.frameDrawer.classList.add("hidden");
     runAnalysis();
@@ -788,6 +829,301 @@ window.addEventListener("drop", (e) => {
   const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
   handleFile(file);
 });
+
+// The replay reads the same frame metadata and findings as the report.
+const advice = {
+  require_before: ["缺少前置操作", "检查发送顺序，先执行规则要求的前置操作。"],
+  require_ok_before: ["鉴权尚未成功", "等待成功响应后再发送依赖该操作的请求。"],
+  seq_gap: ["消息序列缺失", "检查断线重连和漏发记录，从最后一个连续序号补拉。"],
+  timeout: ["请求超时", "按请求 ID 关联服务端日志，检查排队时间与下游调用。"],
+  duplicate_response: ["响应重复到达", "检查重试与重复推送，按请求 ID 去重。"],
+  orphan_request: ["请求没有响应", "核对连接断开时间，检查服务端是否遗漏了返回路径。"],
+  heartbeat_gap: ["心跳间隔超限", "检查定时器是否暂停，以及网络是否中断。"],
+  pong_timeout: ["心跳应答超时", "检查反向 Pong 是否丢失，必要时重建连接。"],
+  abnormal_disconnect: ["连接异常中断", "检查网络和关闭握手记录。"],
+  data_after_close: ["关闭后仍在发送数据", "连接关闭时停止业务队列，并在重连后恢复。"],
+  illegal_transition: ["状态跳转非法", "核对当前状态和允许的状态转移。"],
+  field_assertion_failed: ["载荷字段不符合规则", "对照 expect 规则检查字段路径、值和类型。"],
+  forbidden_in_state: ["当前状态禁止此操作", "检查状态机的 forbid 规则。"],
+  max_gap_exceeded: ["消息推送中断", "检查订阅是否失效，以及推送周期是否合理。"],
+};
+
+function messageName(frame) {
+  try {
+    const doc = JSON.parse(frame.raw);
+    let data = doc.payload ?? doc.data ?? doc.message ?? doc;
+    if (typeof data === "string") data = JSON.parse(data);
+    if (Array.isArray(data)) return "batch ×" + data.length;
+    if (typeof data.method === "string") return data.method;
+    if (data.error) return "error";
+    if ("result" in data) return "result";
+    if (typeof doc.type === "string") return doc.type;
+  } catch { /* The engine reports malformed payloads separately. */ }
+  return "data";
+}
+
+const canvas = $("trace");
+let cursor = 0;
+let timer;
+let speed = 1;
+let events = [];
+let faults = [];
+let stepWidth;
+let startX;
+let visibleStart;
+let visibleCount;
+let flight;
+
+function markFaults() {
+  const bar = $("markers");
+  bar.width = bar.clientWidth;
+  bar.height = 5;
+  const ctx = bar.getContext("2d");
+  for (const i of faults) {
+    ctx.fillStyle = events[i].issue.severity === "error" ? "#ff697f" : "#ffbf57";
+    ctx.fillRect((bar.width - 3) * i / Math.max(1, events.length - 1), 0, 3, 5);
+  }
+}
+
+function drawTrace() {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const scale = window.devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  ctx.font = '12px Consolas, monospace';
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  if (!events.length) {
+    ctx.fillStyle = "#9caec9";
+    ctx.fillText("暂无可回放的消息帧", width / 2, height / 2);
+    return;
+  }
+  const left = width < 500 ? 54 : 82;
+  const right = width - 18;
+  const top = 54;
+  const bottom = height - 56;
+  const cyan = "#40dfef";
+  const purple = "#ab95ff";
+  visibleCount = Math.min(events.length, Math.max(1, Math.floor((right - left) / 43)));
+  visibleStart = Math.max(0, Math.min(cursor - Math.floor(visibleCount / 2), events.length - visibleCount));
+  stepWidth = (right - left) / visibleCount;
+  startX = left + stepWidth / 2;
+  const selectedX = startX + (cursor - visibleStart) * stepWidth;
+  ctx.fillStyle = "#94caff0c";
+  ctx.fillRect(selectedX - stepWidth / 2, 0, stepWidth, height);
+  for (const [y, color, label] of [[top, cyan, "客户端"], [bottom, purple, "服务端"]]) {
+    ctx.fillStyle = color;
+    ctx.fillText(label, left / 2, y);
+    ctx.fillStyle = color + "55";
+    ctx.fillRect(left, y, right - left, 1);
+  }
+  for (let i = 0; i < visibleCount; i++) {
+    const { frame, issue, name } = events[visibleStart + i];
+    const x = startX + i * stepWidth;
+    const out = frame.dir === "out";
+    const from = out ? top : bottom;
+    const to = out ? bottom : top;
+    const sign = out ? 1 : -1;
+    const color = issue ? (issue.severity === "error" ? "#ff697f" : "#ffbf57") : (out ? cyan : purple);
+    const selected = visibleStart + i === cursor;
+    const span = Math.min(stepWidth * .32, 25);
+    const mid = height / 2;
+    if (selected) {
+      const packet = $("packet");
+      packet.style.color = color;
+      packet.style.offsetPath = `path("M ${x - span} ${from} C ${x - span} ${mid} ${x + span} ${mid} ${x + span} ${to}")`;
+    }
+    ctx.save();
+    ctx.shadowColor = color;
+    ctx.shadowBlur = selected ? 14 : 5;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = selected ? 3 : 1.7;
+    ctx.beginPath();
+    ctx.moveTo(x - span, from);
+    ctx.bezierCurveTo(x - span, mid, x + span, mid, x + span, to - sign * 6);
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x - span, from, selected ? 5 : 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x + span, to);
+    ctx.lineTo(x + span - 4, to - sign * 9);
+    ctx.lineTo(x + span + 4, to - sign * 9);
+    ctx.fill();
+    ctx.restore();
+    if (issue || selected) {
+      ctx.fillStyle = "#101a2d";
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.arc(x, mid, 9, 0, 2 * Math.PI);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.fillText(issue ? "!" : "•", x, mid);
+    }
+    ctx.fillStyle = selected ? color : "#a1b3cc";
+    ctx.fillText("#" + frame.index, x, from - sign * 18, stepWidth - 4);
+    ctx.fillStyle = color;
+    const label = name.length > 12 ? name.slice(0, 11) + "…" : name;
+    const neighbor = events[visibleStart + i - 1];
+    const next = events[visibleStart + i + 1];
+    const crowded = neighbor?.frame.dir === frame.dir || next?.frame.dir === frame.dir;
+    ctx.fillText(label, Math.min(right - 14, x), from - sign * 37, stepWidth * (crowded ? .95 : 1.52));
+  }
+}
+
+function showEvent(index) {
+  cursor = index;
+  const event = events[index];
+  $("seek").value = index;
+  $("position").textContent = (event ? index + 1 : 0) + " / " + events.length;
+  $("locate").disabled = !event;
+  $("issue-index").textContent = faults.length ? "异常 " + (faults.indexOf(index) + 1 || "–") + " / " + faults.length : "无异常帧";
+  $("prev").disabled = $("next").disabled = !faults.length;
+  drawTrace();
+  if (!event) {
+    $("insight").textContent = "导入 JSONL 日志或选择演示场景。";
+    return;
+  }
+  const { frame, issue, name } = event;
+  let [title, tip] = advice[issue?.kind] || [issue?.kind || "此帧通过检查", ""];
+  if (state.preset === "incident" && issue?.kind === "require_before" && issue.detail.includes('required "auth"')) {
+    title = "未鉴权就发起交易";
+    tip = "第 1 帧已提交订单，第 3 帧才发起鉴权。应等待 auth 成功后再下单。";
+  }
+  const line = "#" + frame.index + " · " + (frame.dir === "out" ? "客户端 → 服务端" : "服务端 → 客户端");
+  const time = fmtNum(frame.ts_ms - events[0].frame.ts_ms) + " ms";
+  const rpcError = name === "error" && /"error"\s*:/.test(frame.raw);
+  if (!issue && rpcError) {
+    title = "收到 RPC 错误响应";
+    tip = "消息格式通过检查，业务调用失败。查看原始帧中的错误码和消息。";
+  }
+  const content = issue ? event.issues.map(v => v.detail).join(" / ") : frame.raw;
+  $("insight").innerHTML = `
+    <div class="event-meta"><span>${line}</span><span>${time}</span></div>
+    <h3 class="${issue?.severity || (rpcError ? "warning" : "ok")}">${escapeHtml(title)}</h3>
+    <code>${escapeHtml(name)}${issue ? " · " + escapeHtml(issue.kind) : ""}</code>
+    <p>${escapeHtml(content)}</p><div>${escapeHtml(tip)}</div>`;
+}
+
+function pause() {
+  clearInterval(timer);
+  flight?.cancel();
+  timer = null;
+  $("play").setAttribute("aria-label", "播放");
+  $("play").classList.remove("playing");
+}
+
+function replay() {
+  if (cursor === events.length - 1) showEvent(0);
+  $("play").setAttribute("aria-label", "暂停");
+  $("play").classList.add("playing");
+  const duration = 1050 / speed;
+  function animatePacket() {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    flight = $("packet").animate([
+      { offsetDistance: "0%", opacity: 0 },
+      { offsetDistance: "10%", opacity: 1 },
+      { offsetDistance: "90%", opacity: 1 },
+      { offsetDistance: "100%", opacity: 0 },
+    ], duration);
+  }
+  animatePacket();
+  timer = setInterval(() => {
+    if (cursor === events.length - 1) return pause();
+    showEvent(cursor + 1);
+    animatePacket();
+  }, duration);
+}
+
+function resetTrace() {
+  pause();
+  const grouped = new Map();
+  state.issuesByFrame = grouped;
+  for (const issue of state.lastResult.report.violations) {
+    if (!grouped.has(issue.frame)) grouped.set(issue.frame, []);
+    grouped.get(issue.frame).push(issue);
+  }
+  faults = [];
+  events = state.lastResult.frames_meta.map((frame, i) => {
+    const issues = grouped.get(frame.index) || [];
+    const issue = issues.find(v => v.severity === "error") || issues[0];
+    if (issue) faults.push(i);
+    return { frame, issues, issue, name: messageName(frame) };
+  });
+  $("seek").max = Math.max(0, events.length - 1);
+  $("play").disabled = $("seek").disabled = events.length < 2;
+  markFaults();
+  showEvent(faults[0] || 0);
+}
+
+$("play").onclick = () => timer ? pause() : replay();
+$("seek").oninput = e => {
+  pause();
+  showEvent(Number(e.target.value));
+};
+$("speed").onclick = () => {
+  speed = speed === 4 ? 1 : speed * 2;
+  $("speed").textContent = speed + "×";
+  if (timer) {
+    pause();
+    replay();
+  }
+};
+$("prev").onclick = () => {
+  pause();
+  showEvent(faults.findLast(i => i < cursor) ?? faults.at(-1));
+};
+$("next").onclick = () => {
+  pause();
+  showEvent(faults.find(i => i > cursor) ?? faults[0]);
+};
+$("locate").onclick = () => selectFrame(events[cursor].frame.index);
+canvas.onclick = e => {
+  if (!events.length) return;
+  pause();
+  const i = Math.round((e.offsetX - startX) / stepWidth);
+  showEvent(visibleStart + Math.max(0, Math.min(i, visibleCount - 1)));
+};
+new ResizeObserver(drawTrace).observe(canvas);
+new ResizeObserver(markFaults).observe($("markers"));
+$("upload-btn").onkeydown = e => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    $("file-input").click();
+  }
+};
+
+function resetFilters() {
+  state.violationFilter = "all";
+  state.frameFilter = "all";
+  els.frameSearch.value = state.frameSearch = "";
+  syncFrameFilterChips();
+  setLeftTab("inspector");
+  setRightTab("timeline");
+}
+
+function customSource(name) {
+  state.preset = null;
+  $("source").textContent = name;
+  $("compare").hidden = true;
+  document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+}
+
+els.logEditor.addEventListener("input", () => customSource("自定义日志"));
+$("compare").onclick = () => {
+  const repair = els.logEditor.value !== repairedLog;
+  els.logEditor.value = repair ? repairedLog : PRESETS.incident.log;
+  $("compare").textContent = repair ? "返回故障现场" : "查看修复后";
+  $("source").textContent = repair ? "修复样例" : "";
+  resetFilters();
+  runAnalysis();
+  if (repair) showToast("已模拟修正鉴权顺序、序号、响应和心跳，并按当前规则复验");
+};
 
 // Initial load
 loadPreset("incident");
